@@ -40,6 +40,27 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
 
 Enter the startup confirmation in your terminal, then sign in.
 
+## Google Colab
+
+[Open the notebook in Colab](https://colab.research.google.com/github/davlug3/local-commander/blob/main/local-commander-colab.ipynb) or use the [Google Drive copy](https://drive.google.com/file/d/1KcCfd8xZ0k4UfdZabeIBjgjygVEzqX7w/view).
+
+1. Run **Connect Local Commander**. The cell installs the latest revision from
+   GitHub's `main` branch.
+2. Open the sign-in link and paste the one-time pairing code into the notebook
+   prompt. The relay must have [headless pairing](relay/README.md#headless-sign-in)
+   deployed.
+3. When the cell starts polling, select device `colab` in ChatGPT. Keep the cell
+   running while you use the connection. Stop the cell to disconnect.
+
+Shell access is enabled by default. The Colab notebook skips the separate
+`approve all <code>` startup prompt. Uncheck **ENABLE_SHELL_FOR_SESSION** for
+a read-only session. Explicit per-command terminal approval is unavailable
+from the notebook.
+
+Change **DEVICE** to use a unique name for each concurrent Colab session.
+Set **WORKSPACE** to an existing directory. If Colab ends the runtime, rerun
+the cell and pair again.
+
 ## Android with Termux
 
 Install the prerequisites from the Termux terminal:
