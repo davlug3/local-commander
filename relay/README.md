@@ -184,7 +184,8 @@ local dashboard. The remote dashboard has no shell execution controls.
 
 Add `--headless` to the host startup command when the host has no browser.
 Open the printed URL on another device and sign in with GitHub or the owner
-passphrase. Copy the one-time pairing code displayed on the relay page into
+passphrase. Enter the six-digit pairing code displayed on the relay page into
 the terminal that started the request. The terminal matches the code to its
 sign-in attempt and uses PKCE for redemption. This requires the updated Worker
-and host client. Keep the pairing code private.
+and host client. The code expires after five minutes, works once, and locks
+after five incorrect guesses. Restart pairing to get a new code.
