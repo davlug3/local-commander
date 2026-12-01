@@ -70,6 +70,7 @@ async function matches(candidate, secret) {
   return crypto.subtle.timingSafeEqual(left, right);
 }
 
+const pairingKey = /^[A-Za-z0-9_-]{43}$/;
 const hostScope = "host:connect";
 const hostPrefix = "/mcp/host/";
 
@@ -83,8 +84,8 @@ function roleFor(auth, origin) {
   if (!auth.scope.includes(hostScope)) return "mcp";
   const device = deviceFor(auth);
   const loopback = redirect.protocol === "http:" && redirect.hostname === "127.0.0.1" &&
-    Boolean(redirect.port) && !redirect.pathname.startsWith("/pair/");
-  const headless = redirect.origin === origin && redirect.pathname.startsWith("/pair/");
+    Boolean(redirect.port) && redirect.pathname.startsWith("/callback");
+  const headless = redirect.origin === origin && (redirect.pathname.startsWith("/pair/") || redirect.pathname.startsWith("/pair-pin/"));
   if (auth.scope.length !== 1 || (!loopback && !headless) ||
       !device || redirect.search || redirect.hash || redirect.username || redirect.password) {
     throw new Error("Host authorization requires the local client callback.");
@@ -96,7 +97,8 @@ function deviceFor(auth) {
   const path = new URL(auth.redirectUri).pathname;
   if (path === "/callback") return "default";
   const device = path.startsWith("/callback/") ? path.slice(10) :
-    path.startsWith("/pair/") ? path.slice(6) : "";
+    path.startsWith("/pair/") ? path.slice(6) :
+    path.startsWith("/pair-pin/") ? path.slice(10) : "";
   return devicePattern.test(device) ? device : null;
 }
 
@@ -110,7 +112,8 @@ function escapeHtml(value) {
   ));
 }
 
-async function approve(provider, auth, headers, origin) {
+async function approve(provider, auth, headers, env) {
+  const origin = env.RELAY_ORIGIN;
   const role = roleFor(auth, origin);
   const { redirectTo } = await provider.completeAuthorization({
     request: auth,
@@ -120,7 +123,21 @@ async function approve(provider, auth, headers, origin) {
     props: { owner: true, role, ...(role === "host" ? { device: deviceFor(auth) } : {}) },
   });
   const redirect = new URL(redirectTo);
-  if (role === "host" && redirect.origin === origin && redirect.pathname.startsWith("/pair/")) {
+  if (role === "host" && redirect.origin === origin && redirect.pathname.startsWith("/pair-pin/")) {
+    const state = redirect.searchParams.get("state");
+    const code = redirect.searchParams.get("code");
+    if (!pairingKey.test(state ?? "") || !code ||
+        auth.codeChallengeMethod !== "S256" || !pairingKey.test(auth.codeChallenge ?? "")) {
+      throw new Error("Invalid headless pairing request.");
+    }
+    const draw = new Uint32Array(1);
+    do { crypto.getRandomValues(draw); } while (draw[0] >= 4_294_000_000);
+    const pin = String(draw[0] % 1_000_000).padStart(6, "0");
+    const stored = await relay(env, "/pairing/create", { pin, code, challenge: auth.codeChallenge }, "@pair:" + state);
+    if (!stored.ok) throw new Error("Could not create pairing code.");
+    redirect.hash = "pin=" + pin;
+    redirect.search = "";
+  } else if (role === "host" && redirect.origin === origin && redirect.pathname.startsWith("/pair/")) {
     redirect.hash = redirect.search.slice(1);
     redirect.search = "";
   }
@@ -197,7 +214,7 @@ async function githubCallback(provider, request, env, setStage) {
     throw new Error("GitHub owner verification failed.");
   }
   setStage("localcommander-grant");
-  return approve(provider, auth, headers, env.RELAY_ORIGIN);
+  return approve(provider, auth, headers, env);
 }
 
 const UI_STYLES = `:root{color-scheme:dark;--bg:#0f172a;--card:#1b2336;--ink:#f8fafc;--muted:#a8b7ca;--edge:#475569;--accent:#86efac;font:16px/1.55 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
@@ -330,7 +347,7 @@ async function authorize(request, env) {
       return signInPage({ title: "Sign-in failed", description: "The owner passphrase was incorrect. Restart the connection to try again.", body: "", status: 403 });
     }
     const approved = await provider.approveConsent(request, String(form.get("handle")));
-    return await approve(provider, approved.request, approved.headers, url.origin);
+    return await approve(provider, approved.request, approved.headers, env);
   } catch (error) {
     const consentErrors = {
       "Missing transaction handle": "missing-handle",
@@ -469,8 +486,43 @@ function failure(text) {
 export class Relay extends DurableObject {
   pending = new Map();
 
+  async alarm() {
+    await this.ctx.storage.delete("pairing");
+  }
+
   async fetch(request) {
     const { pathname } = new URL(request.url);
+    if (pathname === "/pairing/create") {
+      const record = await request.json();
+      return this.ctx.blockConcurrencyWhile(async () => {
+        const storage = this.ctx.storage;
+        if (await storage.get("pairing")) return new Response(null, { status: 409 });
+        const expires = Date.now() + 300_000;
+        await storage.setAlarm(expires);
+        await storage.put("pairing", { ...record, expires, attempts: 0 });
+        return new Response(null, { status: 204 });
+      });
+    }
+    if (pathname === "/pairing/redeem") {
+      const { pin, challenge } = await request.json();
+      return this.ctx.blockConcurrencyWhile(async () => {
+        const storage = this.ctx.storage;
+        const record = await storage.get("pairing");
+        if (!record || Date.now() >= record.expires) return json({ error: "expired" }, 410);
+        if (record.challenge !== challenge) return json({ error: "invalid_request" }, 403);
+        if (record.attempts >= 5 || !record.code) return json({ error: "locked" }, 429);
+        if (pin === record.pin) {
+          await storage.put("pairing", { expires: record.expires, attempts: 5, challenge });
+          return json({ code: record.code });
+        }
+        const attempts = record.attempts + 1;
+        await storage.put("pairing", attempts === 5
+          ? { expires: record.expires, attempts, challenge }
+          : { ...record, attempts });
+        return json({ error: attempts === 5 ? "locked" : "incorrect", remaining: 5 - attempts },
+                    attempts === 5 ? 429 : 400);
+      });
+    }
     if (pathname === "/heartbeat") {
       const { device } = await request.json();
       await this.ctx.storage.put("device:" + device, Date.now());
@@ -607,10 +659,12 @@ function headlessPairPage() {
 <script nonce="${nonce}">
 const params = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, "", location.pathname);
-const code = params.get("code"), state = params.get("state");
-if (code && state && params.get("iss") === location.origin) {
+const code = params.get("code"), state = params.get("state"), pin = params.get("pin");
+const shortCode = pin && /^[0-9]{6}$/.test(pin);
+if (shortCode || (code && state && params.get("iss") === location.origin)) {
   const field = document.getElementById("code");
-  field.value = state + ":" + code;
+  field.value = shortCode ? pin : state + ":" + code;
+  if (shortCode) field.rows = 1;
   field.hidden = false;
   const copy = document.getElementById("copy");
   const message = document.getElementById("message");
@@ -639,7 +693,24 @@ export default {
     const url = new URL(request.url);
     if (url.origin !== env.RELAY_ORIGIN) return new Response(null, { status: 404 });
     if (request.method === "GET" && url.pathname === "/dashboard") return remoteDashboard();
-    if (request.method === "GET" && url.pathname.startsWith("/pair/") && devicePattern.test(url.pathname.slice(6))) {
+    if (request.method === "POST" && url.pathname === "/pair-pin/redeem") {
+      const raw = await request.text();
+      if (raw.length > 512) return json({ error: "invalid_request" }, 400);
+      let body;
+      try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
+      const { state, pin, verifier } = body ?? {};
+      if (typeof state !== "string" || !pairingKey.test(state) ||
+          typeof pin !== "string" || !/^[0-9]{6}$/.test(pin) ||
+          typeof verifier !== "string" || !/^[A-Za-z0-9_-]{64}$/.test(verifier)) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+      const challenge = btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+      return relay(env, "/pairing/redeem", { pin, challenge }, "@pair:" + state);
+    }
+    if (request.method === "GET" &&
+        (url.pathname.startsWith("/pair/") || url.pathname.startsWith("/pair-pin/")) &&
+        devicePattern.test(url.pathname.split("/").at(-1))) {
       return headlessPairPage();
     }
     oauth ??= new OAuthProvider({
