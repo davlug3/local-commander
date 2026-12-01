@@ -40,6 +40,7 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
 
 Enter the startup confirmation in your terminal, then sign in.
 
+
 ## Google Colab
 
 [Open the notebook in Colab](https://colab.research.google.com/github/davlug3/local-commander/blob/main/local-commander-colab.ipynb) or use the [Google Drive copy](https://drive.google.com/file/d/1KcCfd8xZ0k4UfdZabeIBjgjygVEzqX7w/view).
