@@ -95,16 +95,30 @@ class OAuth:
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
         if self.headless:
-            redirect = f"{self.origin}/pair/{self.device}"
+            redirect = f"{self.origin}/pair-pin/{self.device}"
             login = self.prepare_sign_in(redirect, state, challenge)
             terminal_message("Local Commander | Headless sign-in",
                              "Open this URL in a browser on another device:", login,
                              "After approval, paste the one-time pairing code here.")
-            entered = getpass.getpass("Pairing code: ").strip()
-            code_state, separator, code = entered.partition(":")
-            if not separator or not code or not secrets.compare_digest(code_state, state):
-                raise ValueError("The pairing code does not match this sign-in attempt.")
-            return self.exchange_code(redirect, code, verifier)
+            while True:
+                pin = getpass.getpass("Six-digit pairing code: ").strip()
+                if not re.fullmatch(r"[0-9]{6}", pin):
+                    print("Enter exactly six digits.", file=sys.stderr)
+                    continue
+                try:
+                    result = self.post("/pair-pin/redeem", {"state": state, "pin": pin, "verifier": verifier})
+                    return self.exchange_code(redirect, result["code"], verifier)
+                except HTTPError as error:
+                    if error.code == 410:
+                        raise ValueError("Pairing expired. Restart to get a new code.") from None
+                    if error.code == 429:
+                        raise ValueError("Pairing locked after five attempts. Restart to get a new code.") from None
+                    if error.code != 400:
+                        raise
+                    details = json.loads(error.read(1024))
+                    if details.get("error") != "incorrect":
+                        raise
+                    print(f"Incorrect pairing code. Attempts left: {details['remaining']}.", file=sys.stderr)
         callback = {}
         callback_path = self.callback_path
 
