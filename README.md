@@ -34,7 +34,7 @@ explicit one-time request still prompts. See [approval modes](relay/README.md#sh
 
 ```bash
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
-  --allow-shell --approve-all-session \
+  --allow-shell --approve-all-session --headless \
   https://local-commander.davlug3.workers.dev
 ```
 
