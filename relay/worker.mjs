@@ -688,12 +688,76 @@ if (shortCode || (code && state && params.get("iss") === location.origin)) {
   }});
 }
 
+const repositoryURL = "https://github.com/davlug3/local-commander";
+const installerURL = "https://raw.githubusercontent.com/davlug3/local-commander/main/install.sh";
+
+async function readmeHome() {
+  let upstream;
+  try {
+    upstream = await fetch("https://api.github.com/repos/davlug3/local-commander/readme?ref=main", {
+      headers: { Accept: "application/vnd.github.html+json", "User-Agent": "LocalCommander" },
+      cf: { cacheEverything: true, cacheTtlByStatus: { "200": 300, "300-599": 0 } },
+    });
+    if (!upstream.ok || !upstream.headers.get("Content-Type")?.includes("text/html")) {
+      throw new Error("GitHub README unavailable");
+    }
+  } catch {
+    return new Response("README temporarily unavailable. Visit " + repositoryURL + " or use /install.", {
+      status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+  const readme = await upstream.text();
+  const nonce = crypto.randomUUID();
+  const page = new Response(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Commander</title>
+<style nonce="${nonce}">
+${UI_STYLES}
+nav{display:flex;flex-wrap:wrap;gap:16px;padding-bottom:16px;border-bottom:1px solid var(--edge)}
+article{overflow-wrap:anywhere}
+article ul,article ol{display:block;padding-inline-start:1.6rem}
+article ul{list-style:disc}
+article li{padding:0;margin:.45rem 0;border:0;background:none}
+article pre{min-height:0;overflow:auto;white-space:pre}
+article code{display:inline}
+article img{max-width:100%;height:auto}
+</style></head>
+<body><main><nav aria-label="Local Commander"><a href="/install">Installer</a><a href="/dashboard">Dashboard</a><a href="${repositoryURL}">GitHub</a></nav>
+<article>${readme}</article></main></body></html>`, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "Content-Security-Policy": "default-src 'none'; style-src 'nonce-" + nonce +
+        "'; img-src https://github.com https://raw.githubusercontent.com https://githubusercontent.com https://*.githubusercontent.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    },
+  });
+  const rewrite = (attribute, base) => ({ element(element) {
+    const raw = element.getAttribute(attribute);
+    if (!raw || raw.startsWith("#")) return;
+    try {
+      const url = new URL(raw, base);
+      if (url.protocol === "https:") element.setAttribute(attribute, url.href);
+      else element.removeAttribute(attribute);
+    } catch { element.removeAttribute(attribute); }
+  }});
+  return new HTMLRewriter()
+    .on("article a[href]", rewrite("href", repositoryURL + "/blob/main/"))
+    .on("article img[src]", rewrite("src", installerURL.replace(/install\.sh$/, "")))
+    .transform(page);
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.RELAY_ORIGIN) return new Response(null, { status: 404 });
     if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/") {
-      return Response.redirect("https://github.com/davlug3/local-commander", 302);
+      const response = await readmeHome();
+      return request.method === "HEAD" ? new Response(null, response) : response;
+    }
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/install") {
+      return Response.redirect(installerURL, 302);
     }
     if (request.method === "GET" && url.pathname === "/dashboard") return remoteDashboard();
     if (request.method === "POST" && url.pathname === "/pair-pin/redeem") {
