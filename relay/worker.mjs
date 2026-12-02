@@ -698,7 +698,8 @@ async function readmeHome() {
       headers: { Accept: "application/vnd.github.html+json", "User-Agent": "LocalCommander" },
       cf: { cacheEverything: true, cacheTtlByStatus: { "200": 300, "300-599": 0 } },
     });
-    if (!upstream.ok || !upstream.headers.get("Content-Type")?.includes("text/html")) {
+    const type = upstream.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+    if (!upstream.ok || !["text/html", "application/vnd.github.html+json"].includes(type)) {
       throw new Error("GitHub README unavailable");
     }
   } catch {
