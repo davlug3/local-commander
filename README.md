@@ -8,11 +8,13 @@ Python version, and can run Bash commands when you enable shell access.
 
 1. Deploy the Worker and configure GitHub sign-in, a passphrase, or both. See
    the [Cloudflare deployment guide](relay/README.md#1-deploy-the-relay).
-2. On the paired machine, install the client:
+2. On the paired machine, install the client through the hosted relay:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/davlug3/local-commander/main/install.sh | bash
+   curl -fSsL https://local-commander.davlug3.workers.dev/install | bash
    ```
+
+   You can also use the [installer on GitHub](https://raw.githubusercontent.com/davlug3/local-commander/main/install.sh).
 
 3. Start it from the project directory. Replace the URL with your Worker origin:
 
