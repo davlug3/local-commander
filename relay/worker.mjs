@@ -692,6 +692,9 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.RELAY_ORIGIN) return new Response(null, { status: 404 });
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/") {
+      return Response.redirect("https://github.com/davlug3/local-commander", 302);
+    }
     if (request.method === "GET" && url.pathname === "/dashboard") return remoteDashboard();
     if (request.method === "POST" && url.pathname === "/pair-pin/redeem") {
       const raw = await request.text();
