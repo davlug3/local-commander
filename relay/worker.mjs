@@ -217,44 +217,63 @@ async function githubCallback(provider, request, env, setStage) {
   return approve(provider, auth, headers, env);
 }
 
-const UI_STYLES = `:root{color-scheme:dark;--bg:#0f172a;--card:#1b2336;--ink:#f8fafc;--muted:#a8b7ca;--edge:#475569;--accent:#86efac;font:16px/1.55 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;padding:clamp(16px,4vw,48px);background:radial-gradient(ellipse at 70% 0,#1c3c43,transparent 55%),var(--bg)}
-main{width:min(100%,68rem);margin:clamp(16px,6vh,70px) auto;padding:clamp(19px,4vw,40px);border:1px solid var(--edge);border-radius:22px;background:var(--card);box-shadow:0 24px 68px #0004}
-body.auth{display:grid;place-items:center}
-.auth main{max-width:30rem;margin:0}
-.brand{display:flex;align-items:center;gap:11px;color:var(--muted);font-weight:650;font-size:.9rem}
-.mark{display:grid;place-items:center;width:36px;height:36px;border:1px solid #467061;border-radius:10px;background:#173936;color:var(--accent);font:700 .95rem ui-monospace,monospace}
-h1{font-size:clamp(1.65rem,4.5vw,2.45rem);line-height:1.12;letter-spacing:-.035em;margin:20px 0 8px}
-h2{font-size:1.1rem;margin:24px 0 8px}
-p{color:var(--muted);margin:0 0 17px;overflow-wrap:anywhere}
-form{display:grid;gap:10px;margin:0}
-label{font-size:.9rem;font-weight:650}
-button,input,textarea{font:inherit;border-radius:10px;min-height:46px}
-button,input{padding:9px 13px}
-input,textarea,pre{background:#10192b;color:var(--ink);border:1px solid var(--edge)}
-input,textarea{width:100%;min-width:0}
-textarea{padding:12px;font-family:ui-monospace,monospace;resize:vertical;overflow-wrap:anywhere}
-button{cursor:pointer;background:#26354a;color:var(--ink);border:1px solid var(--edge);font-weight:650}
-button:hover{background:#33465d}
-button:disabled{opacity:.65;cursor:wait}
-button.primary,#sign-in,#copy{background:var(--accent);border-color:var(--accent);color:var(--bg)}
-button.primary:hover,#sign-in:hover,#copy:hover{background:#bbf7d0}
-#copy{margin-top:10px;width:100%}
-a{color:var(--accent);overflow-wrap:anywhere}
-:focus-visible{outline:3px solid #fff;outline-offset:3px}
-.separator{display:flex;align-items:center;gap:12px;margin:18px 0;color:var(--muted);font-size:.87rem}
-.separator::before,.separator::after{content:"";height:1px;flex:1;background:var(--edge)}
-details{border-top:1px solid var(--edge);padding-top:13px;margin-top:22px;color:var(--muted);font-size:.9rem}
-summary{cursor:pointer;min-height:44px;display:list-item;padding:9px 0}
-code{display:block;overflow-wrap:anywhere}
-ul{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:9px}
-li{padding:12px 14px;border-radius:11px;background:#10192b;border:1px solid var(--edge);overflow-wrap:anywhere}
-li a{display:inline-flex;align-items:center;min-height:44px;margin:-9px 8px -9px 0}
-pre{font: .88rem/1.55 ui-monospace,monospace;padding:clamp(12px,3vw,24px);min-height:48vh;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}
-#state{color:var(--accent)}
-#device,#workspace{font-family:ui-monospace,monospace}
-[hidden]{display:none!important}`;
+const UI_STYLES = `:root {
+  color-scheme: light;
+  --bg: #f7f6f1;
+  --card: #eeede6;
+  --ink: #222821;
+  --muted: #515b51;
+  --edge: #c2c8bc;
+  --accent: #215744;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font: 16px/1.55 system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 clamp(20px, 6vw, 64px); }
+main { max-width: 68rem; margin: 0 auto; padding: 30px 0 64px; }
+.auth main { max-width: 31rem; padding-top: clamp(24px, 8vh, 88px); }
+.brand { display: flex; align-items: center; gap: .65rem; padding-bottom: 15px;
+  border-bottom: 1px solid var(--edge); font: 600 .85rem/1.4 var(--mono); }
+.mark { color: var(--accent); }
+h1, h2 { line-height: 1.18; text-wrap: balance; }
+h1 { font-size: clamp(1.85rem, 5vw, 2.65rem); letter-spacing: -.035em; margin: 28px 0 10px; }
+h2 { font-size: 1.15rem; margin: 28px 0 8px; }
+p { color: var(--muted); margin: 0 0 20px; overflow-wrap: anywhere; }
+form { display: grid; gap: 9px; margin: 0; }
+label { font-size: .9rem; font-weight: 650; }
+button, input, textarea { font: inherit; min-height: 44px; border-radius: 4px; }
+button, input, textarea { padding: 8px 13px; }
+input, textarea, pre { color: var(--ink); background: var(--card); border: 1px solid var(--edge); }
+input, textarea { width: 100%; min-width: 0; }
+textarea { font-family: var(--mono); overflow-wrap: anywhere; resize: vertical; }
+button { cursor: pointer; background: transparent; color: var(--accent);
+  border: 1px solid var(--accent); font-weight: 650; }
+button:hover { background: var(--card); }
+button:disabled { opacity: .65; cursor: wait; }
+button.primary, #sign-in { background: var(--accent); color: #fff; }
+button.primary:hover, #sign-in:hover { background: #174031; }
+a { color: var(--accent); text-underline-offset: .19em; overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.separator { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--muted); font-size: .85rem; }
+.separator::before, .separator::after { content: ""; height: 1px; flex: 1; background: var(--edge); }
+details { margin-top: 20px; border-top: 1px solid var(--edge); color: var(--muted); font-size: .9rem; }
+summary { min-height: 44px; cursor: pointer; padding: 11px 0; }
+code { font-family: var(--mono); overflow-wrap: anywhere; }
+ul { list-style: none; padding: 0; margin: 12px 0 0; }
+li { border-bottom: 1px solid var(--edge); padding: 12px 0; overflow-wrap: anywhere; }
+li a { display: inline-flex; align-items: center; min-height: 44px; margin: -9px 8px -9px 0; }
+pre { font: .875rem/1.6 var(--mono); padding: clamp(12px, 3vw, 24px);
+  min-height: 45vh; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#state { color: var(--accent); }
+#device, #workspace { font-family: var(--mono); }
+.pair-actions { display: flex; align-items: stretch; flex-wrap: wrap; gap: 10px; }
+.pair-actions textarea { flex: 1 1 12rem; }
+.pair-actions textarea[data-pin] { resize: none; overflow: hidden; font-size: clamp(1.35rem, 5vw, 2.1rem);
+  line-height: 1.35; letter-spacing: .24em; font-variant-numeric: tabular-nums; }
+.pair-actions button { flex: 0 0 auto; }
+[hidden] { display: none !important; }`;
 
 function signInPage({ title, description, body, headers = new Headers(), status = 200 }) {
   const nonce = crypto.randomUUID();
@@ -654,8 +673,8 @@ function headlessPairPage() {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Local Commander · Pairing</title>
 <style nonce="${nonce}">${UI_STYLES}</style>
-<body class="auth"><main><div class="brand"><span class="mark" aria-hidden="true">&gt;_</span>Local Commander</div><h1>Pairing code</h1><p id="message">Start pairing from your terminal.</p>
-<textarea id="code" rows="3" readonly hidden aria-label="One-time pairing code"></textarea><button id="copy" type="button" hidden>Copy pairing code</button></main>
+<body class="auth"><main><div class="brand"><span class="mark" aria-hidden="true">&gt;_</span>Local Commander</div><h1>Pairing code</h1><p id="message" role="status">Start pairing from your terminal.</p>
+<div class="pair-actions"><textarea id="code" rows="3" readonly hidden aria-label="One-time pairing code"></textarea><button id="copy" type="button" hidden>Copy code</button></div></main>
 <script nonce="${nonce}">
 const params = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, "", location.pathname);
@@ -664,12 +683,15 @@ const shortCode = pin && /^[0-9]{6}$/.test(pin);
 if (shortCode || (code && state && params.get("iss") === location.origin)) {
   const field = document.getElementById("code");
   field.value = shortCode ? pin : state + ":" + code;
-  if (shortCode) field.rows = 1;
+  if (shortCode) {
+    field.rows = 1;
+    field.setAttribute("data-pin", "");
+  }
   field.hidden = false;
   const copy = document.getElementById("copy");
   const message = document.getElementById("message");
   copy.hidden = false;
-  message.textContent = "Paste this one-time code into the terminal that started pairing.";
+  message.textContent = "Enter this code in the terminal that started pairing.";
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(field.value);
@@ -719,6 +741,8 @@ article{overflow-wrap:anywhere}
 article ul,article ol{display:block;padding-inline-start:1.6rem}
 article ul{list-style:disc}
 article li{padding:0;margin:.45rem 0;border:0;background:none}
+article li a{display:inline;min-height:0;margin:0}
+article ol > li > pre{margin-top:.75rem}
 article pre{min-height:0;overflow:auto;white-space:pre}
 article code{display:inline}
 article img{max-width:100%;height:auto}
