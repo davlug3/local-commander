@@ -322,12 +322,12 @@ def tool_result(text, failed=False):
 
 UI_STYLES = """:root {
   color-scheme: light;
-  --bg: #f7f6f1;
-  --card: #eeede6;
+  --bg: #faf9f6;
+  --card: #f0efe9;
   --ink: #222821;
   --muted: #515b51;
-  --edge: #c2c8bc;
-  --accent: #215744;
+  --edge: #d2d4cb;
+  --accent: #204d3b;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
   font: 16px/1.55 system-ui, sans-serif;
   background: var(--bg);
@@ -335,9 +335,11 @@ UI_STYLES = """:root {
 }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 0 clamp(20px, 6vw, 64px); }
-main { max-width: 68rem; margin: 0 auto; padding: 30px 0 64px; }
-.auth main { max-width: 31rem; padding-top: clamp(24px, 8vh, 88px); }
-.brand { display: flex; align-items: center; gap: .65rem; padding-bottom: 15px;
+main { max-width: 68rem; margin: 0 auto; padding: clamp(24px, 5vh, 48px) 0 72px; }
+.auth main { max-width: 29rem; padding-top: clamp(30px, 12vh, 120px); }
+.auth h1 { margin-top: 32px; }
+.auth form { margin-top: 24px; }
+.brand { display: flex; align-items: center; gap: .65rem; padding-bottom: 17px;
   border-bottom: 1px solid var(--edge); font: 600 .85rem/1.4 var(--mono); }
 .mark { color: var(--accent); }
 h1, h2 { line-height: 1.18; text-wrap: balance; }
@@ -346,7 +348,7 @@ h2 { font-size: 1.15rem; margin: 28px 0 8px; }
 p { color: var(--muted); margin: 0 0 20px; overflow-wrap: anywhere; }
 form { display: grid; gap: 9px; margin: 0; }
 label { font-size: .9rem; font-weight: 650; }
-button, input, textarea { font: inherit; min-height: 44px; border-radius: 4px; }
+button, input, textarea { font: inherit; min-height: 44px; border-radius: 6px; }
 button, input, textarea { padding: 8px 13px; }
 input, textarea, pre { color: var(--ink); background: var(--card); border: 1px solid var(--edge); }
 input, textarea { width: 100%; min-width: 0; }
@@ -371,11 +373,16 @@ pre { font: .875rem/1.6 var(--mono); padding: clamp(12px, 3vw, 24px);
   min-height: 45vh; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #state { color: var(--accent); }
 #device, #workspace { font-family: var(--mono); }
-.pair-actions { display: flex; align-items: stretch; flex-wrap: wrap; gap: 10px; }
-.pair-actions textarea { flex: 1 1 12rem; }
-.pair-actions textarea[data-pin] { resize: none; overflow: hidden; font-size: clamp(1.35rem, 5vw, 2.1rem);
-  line-height: 1.35; letter-spacing: .24em; font-variant-numeric: tabular-nums; }
-.pair-actions button { flex: 0 0 auto; }
+.pair-actions { display: grid; justify-items: start; gap: 14px; margin-top: 26px; }
+.pair-actions textarea { resize: none; background: transparent; }
+.pair-actions textarea[data-pin] {
+  padding: 15px .45rem 15px .8rem; overflow: hidden;
+  border: 0; border-block: 1px solid var(--edge); border-radius: 0;
+  font-size: clamp(1.75rem, 8vw, 3rem); line-height: 1.25; font-weight: 600;
+  letter-spacing: .18em; font-variant-numeric: tabular-nums; text-align: center;
+}
+.pair-actions button { background: var(--accent); color: #fff; padding-inline: 18px; }
+.pair-actions button:hover { background: #174031; }
 [hidden] { display: none !important; }"""
 
 JOB_CONSOLE = """<!doctype html>
