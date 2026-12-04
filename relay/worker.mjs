@@ -40,6 +40,22 @@ const shellSchema = {
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 };
 
+const imageSchema = {
+  name: "read_image",
+  description: "Read a PNG, JPEG or WebP preview from an explicitly authorized image directory on the paired host. Returns native image content. Requires --image-root on the host.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      device: deviceField,
+      path: { type: "string", minLength: 1, maxLength: 4096 },
+      max_size: { type: "integer", minimum: 128, maximum: 1536, default: 1024 },
+    },
+    required: ["path"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+};
+
 const listDevicesSchema = {
   name: "list_devices",
   description: "List Local Commander devices with online status and last check-in.",
@@ -58,6 +74,16 @@ const jobStatusSchema = {
   },
   annotations: { readOnlyHint: true },
 };
+
+function resultContent(tool, text, failed, image) {
+  if (typeof text !== "string" || text.length > 16_384 || typeof failed !== "boolean") return null;
+  if (image !== undefined && (tool !== imageSchema.name || failed ||
+      image?.type !== "image" || image.mimeType !== "image/jpeg" ||
+      typeof image.data !== "string" || image.data.length > 600_000 ||
+      image.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data))) return null;
+  if (tool === imageSchema.name && !failed && image === undefined) return null;
+  return [{ type: "text", text }, ...(image ? [{ type: "image", data: image.data, mimeType: image.mimeType }] : [])];
+}
 
 function json(value, status = 200) {
   return Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -409,7 +435,7 @@ async function hostRequest(request, env, path, device) {
   }
   if (path !== hostPrefix + "result") return new Response(null, { status: 404 });
   const raw = await request.text();
-  if (raw.length > 100_000) return new Response(null, { status: 413 });
+  if (raw.length > 620_000) return new Response(null, { status: 413 });
   try { return await relay(env, "/result", JSON.parse(raw), device); }
   catch { return new Response(null, { status: 400 }); }
 }
@@ -450,7 +476,7 @@ const oauthOptions = {
         });
       }
       if (method === "ping") return rpc(id, {});
-      if (method === "tools/list") return rpc(id, { tools: [schema, shellSchema, jobStatusSchema, listDevicesSchema] });
+      if (method === "tools/list") return rpc(id, { tools: [schema, shellSchema, jobStatusSchema, listDevicesSchema, imageSchema] });
       if (method !== "tools/call") return rpc(id, null, -32601, "Method not found");
       const args = params?.arguments ?? {};
       if (params?.name === listDevicesSchema.name && typeof args === "object" &&
@@ -475,6 +501,10 @@ const oauthOptions = {
           (toolArgs.mode === undefined || ["foreground", "background"].includes(toolArgs.mode)) && typeof toolArgs.command === "string" &&
           toolArgs.command.length <= 8192 && toolArgs.command.trim() && !toolArgs.command.includes("\0")) {
         job = { tool: shellSchema.name, command: toolArgs.command, permission: toolArgs.permission, mode: toolArgs.mode };
+      } else if (params.name === imageSchema.name && Object.keys(toolArgs).every(key => ["path", "max_size"].includes(key)) &&
+          typeof toolArgs.path === "string" && toolArgs.path.length > 0 && toolArgs.path.length <= 4096 && !toolArgs.path.includes("\0") &&
+          (toolArgs.max_size === undefined || Number.isInteger(toolArgs.max_size) && toolArgs.max_size >= 128 && toolArgs.max_size <= 1536)) {
+        job = { tool: imageSchema.name, path: toolArgs.path, max_size: toolArgs.max_size ?? 1024 };
       } else if (params.name === jobStatusSchema.name && Object.keys(toolArgs).length === 1 &&
           typeof toolArgs.job_id === "string" && /^[0-9a-f]{32}$/.test(toolArgs.job_id)) {
         job = { tool: jobStatusSchema.name, job_id: toolArgs.job_id };
@@ -581,14 +611,16 @@ export class Relay extends DurableObject {
       return new Response(null, { status: 204 });
     }
     if (pathname !== "/result") return new Response(null, { status: 404 });
-    const { id, text, failed } = await request.json();
+    const { id, text, failed, image } = await request.json();
     const job = this.pending.get(id);
     if (!job?.claimed || typeof text !== "string" || text.length > 16_384 || typeof failed !== "boolean") {
       return new Response(null, { status: 400 });
     }
+    const content = resultContent(job.payload.tool, text, failed, image);
+    if (!content) return new Response(null, { status: 400 });
     this.pending.delete(id);
     clearTimeout(job.timer);
-    job.resolve({ content: [{ type: "text", text }], isError: failed });
+    job.resolve({ content, isError: failed });
     return new Response(null, { status: 204 });
   }
 }

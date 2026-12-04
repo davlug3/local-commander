@@ -189,3 +189,17 @@ the terminal that started the request. The terminal matches the code to its
 sign-in attempt and uses PKCE for redemption. This requires the updated Worker
 and host client. The code expires after five minutes, works once, and locks
 after five incorrect guesses. Restart pairing to get a new code.
+
+
+## Authorized image previews
+
+The relay MCP tool `read_image` accepts `path`, optional `device`, and
+optional `max_size` (128–1536 pixels, default 1024). The updated host requires
+Pillow and at least one explicit `--image-root DIRECTORY` startup flag.
+Paths are resolved on the selected host; use absolute paths. PNG, JPEG and
+WebP are supported. The host limits inputs to 32 MiB and 40 megapixels,
+encodes a JPEG preview capped at 450,000 bytes, and sends native MCP image
+content through the authenticated relay. No image is published to a URL.
+Image sharing is independent of shell approval and does not grant write
+access. Restart to change approved directories. Existing host clients can
+still use text tools; update and reconnect them for image support.

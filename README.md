@@ -1,7 +1,7 @@
 # Local Commander
 
 Connect ChatGPT to your Linux, WSL, Termux, or Colab environment. Run shell
-commands, check Git status, and monitor background jobs on a selected device.
+commands, check Git status, monitor background jobs, and view authorized image previews on a selected device.
 
 ## Quick start
 
@@ -23,6 +23,25 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
 Omit `--allow-shell` to disable shell access. Use `--device NAME` to override
 the hostname and `--approve-all-session` to confirm shell access once at startup.
 [Shell approval options](relay/README.md#shell-approval-modes)
+
+## Image previews
+
+Install Pillow in the Python environment running the host client (for example,
+in a virtual environment). Restart the client with one or more explicit
+image-directory permissions:
+
+```bash
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
+  --allow-shell --image-root "$HOME/ai-animation-studio/output" \
+  https://local-commander.davlug3.workers.dev
+```
+
+Ask ChatGPT to read a rendered PNG, JPEG, or WebP using its absolute path and
+device name. The relay returns an actual MCP image preview, not a public URL.
+Image access is disabled by default and independent of shell approval. Only
+authorize directories containing files you intend to share with the connected
+AI client. Images are resized and converted to JPEG; transparency, metadata,
+and original-resolution fidelity are not preserved.
 
 ## Google Colab
 

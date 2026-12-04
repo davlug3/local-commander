@@ -137,6 +137,8 @@ import base64
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import json
+import io
+from pathlib import Path
 import getpass
 import os
 import re
@@ -608,8 +610,48 @@ class ShellJobs:
         self.jobs.clear()
 
 
-def run_job(job, allow_shell, poll_started, session_approvals, approve_all=False, jobs=None):
+def read_image(job, roots):
+    """Only transmit images beneath directories explicitly enabled on the host."""
+    if not roots:
+        return tool_result("Image access is disabled. Restart with --image-root DIRECTORY.", True)
+    value = job.get("path")
+    size = job.get("max_size", 1024)
+    if not isinstance(value, str) or not value or len(value) > 4096 or "\0" in value or type(size) is not int or not 128 <= size <= 1536:
+        return tool_result("Invalid image path or size.", True)
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return tool_result("Image support requires Pillow on the host.", True)
+    try:
+        path = Path(value).expanduser().resolve(strict=True)
+        if not any(path.is_relative_to(root) for root in roots):
+            return tool_result("Image is outside the approved directories.", True)
+        if not path.is_file() or path.stat().st_size > 32 * 1024 * 1024:
+            return tool_result("Image must be a regular file no larger than 32 MiB.", True)
+        with Image.open(path, formats=["PNG", "JPEG", "WEBP"]) as source:
+            if source.width * source.height > 40_000_000:
+                return tool_result("Image exceeds the 40 megapixel limit.", True)
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((size, size), Image.Resampling.LANCZOS)
+            while True:
+                buffer = io.BytesIO()
+                image.save(buffer, format="JPEG", quality=85)
+                data = buffer.getvalue()
+                if len(data) <= 450_000:
+                    break
+                if max(image.size) <= 128:
+                    return tool_result("Image exceeds the transfer limit.", True)
+                image.thumbnail((max(128, int(image.width * .8)), max(128, int(image.height * .8))), Image.Resampling.LANCZOS)
+        return {"content": [{"type": "text", "text": f"Image preview: {image.width} x {image.height}"},
+                            {"type": "image", "data": base64.b64encode(data).decode("ascii"), "mimeType": "image/jpeg"}], "isError": False}
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return tool_result("Could not read or decode the requested image.", True)
+
+
+def run_job(job, allow_shell, poll_started, session_approvals, approve_all=False, jobs=None, image_roots=()):
     tool = job.get("tool")
+    if tool == "read_image":
+        return read_image(job, image_roots)
     if tool == "get_shell_job_status":
         return jobs.status(job.get("job_id"))
     if tool == "run_shell_command":
@@ -691,7 +733,14 @@ def main():
     parser.add_argument("--approve-all-session", action="store_true",
                         help="Confirm once locally to approve commands using the host default or session approval until this client exits")
     parser.add_argument("--headless", action="store_true", help="Sign in using a browser on another device")
+    parser.add_argument("--image-root", action="append", default=[], help="Explicitly authorize image reads beneath this directory (repeatable)")
     args = parser.parse_args()
+    try:
+        args.image_root = [Path(p).expanduser().resolve(strict=True) for p in args.image_root]
+        if not all(p.is_dir() for p in args.image_root):
+            parser.error("Image roots must be directories")
+    except OSError:
+        parser.error("Image root does not exist")
     if args.device is None:
         args.device = hostname_device()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.device):
@@ -728,7 +777,7 @@ def poll(oauth, tokens, args, session_approvals, jobs):
             if heartbeat:
                 next_heartbeat = poll_started + 30
             if job:
-                result = run_job(job, args.allow_shell, poll_started, session_approvals, args.approve_all_session, jobs)
+                result = run_job(job, args.allow_shell, poll_started, session_approvals, args.approve_all_session, jobs, args.image_root)
                 if job.get("tool") != "get_shell_job_status" and (
                     job.get("mode") != "background" or result["isError"]
                 ):
@@ -737,6 +786,7 @@ def poll(oauth, tokens, args, session_approvals, jobs):
                     "id": job["id"],
                     "text": result["content"][0]["text"],
                     "failed": result["isError"],
+                    **({"image": result["content"][1]} if len(result["content"]) > 1 else {}),
                 }, tokens["access_token"])
         except HTTPError as error:
             if error.code == 401:
