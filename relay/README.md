@@ -114,7 +114,7 @@ the startup approval.
 
 Exact-command approvals clear when the client exits or renews its OAuth token.
 Bash starts in the client workspace and runs with the current user's permissions.
-Commands have a 15-second execution timeout and an 8 KiB output limit.
+Shell commands can contain up to 65,536 characters per request. Foreground commands have a 15-second execution timeout; returned output is limited to 8 KiB. The host OS may impose a lower argument-size limit for multibyte commands.
 
 ## Update an existing setup
 

@@ -27,7 +27,7 @@ const shellSchema = {
     type: "object",
     properties: {
       device: deviceField,
-      command: { type: "string", minLength: 1, maxLength: 8192 },
+      command: { type: "string", minLength: 1, maxLength: 65536 },
       mode: { type: "string", enum: ["foreground", "background"] },
       permission: {
         type: "string", enum: ["once", "session"],
@@ -499,7 +499,7 @@ const oauthOptions = {
       } else if (params.name === shellSchema.name && Object.keys(toolArgs).every((key) => ["command", "permission", "mode"].includes(key)) &&
           (toolArgs.permission === undefined || ["once", "session"].includes(toolArgs.permission)) &&
           (toolArgs.mode === undefined || ["foreground", "background"].includes(toolArgs.mode)) && typeof toolArgs.command === "string" &&
-          toolArgs.command.length <= 8192 && toolArgs.command.trim() && !toolArgs.command.includes("\0")) {
+          toolArgs.command.length <= 65536 && toolArgs.command.trim() && !toolArgs.command.includes("\0")) {
         job = { tool: shellSchema.name, command: toolArgs.command, permission: toolArgs.permission, mode: toolArgs.mode };
       } else if (params.name === imageSchema.name && Object.keys(toolArgs).every(key => ["path", "max_size"].includes(key)) &&
           typeof toolArgs.path === "string" && toolArgs.path.length > 0 && toolArgs.path.length <= 4096 && !toolArgs.path.includes("\0") &&

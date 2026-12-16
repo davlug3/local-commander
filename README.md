@@ -23,6 +23,7 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
 Omit `--allow-shell` to disable shell access. Use `--device NAME` to override
 the hostname and `--approve-all-session` to confirm shell access once at startup.
 [Shell approval options](relay/README.md#shell-approval-modes)
+Shell commands support up to 65,536 characters per request.
 
 ## Image previews
 

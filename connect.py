@@ -526,7 +526,7 @@ def run_job(job, allow_shell, poll_started, session_approvals, approve_all=False
         if not allow_shell:
             return tool_result("Restart the host client with --allow-shell to approve shell commands.", True)
         command = job.get("command")
-        if not isinstance(command, str) or not command.strip() or len(command) > 8192 or "\0" in command:
+        if not isinstance(command, str) or not command.strip() or len(command) > 65536 or "\0" in command:
             return tool_result("Invalid shell command.", True)
         mode = job.get("mode", "foreground")
         if mode not in ("foreground", "background"):
