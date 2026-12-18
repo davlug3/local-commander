@@ -13,30 +13,62 @@ const currentPassword = (id) => `<label for="${id}">Current account password</la
 <input id="${id}" type="password" name="current_password" autocomplete="current-password" required maxlength="256">`;
 
 export const consoleStyle = `
-.lc-console { --lc-bg:#f7f7f2; --lc-card:#fff; --lc-line:#d6ded7; --lc-accent:#174f39; --lc-gray:#53635a; color:#213129; max-width:68rem; margin:auto; }
+.lc-console {
+  color:var(--lc-black); font-family:var(--lc-font); font-weight:400;
+  max-width:90rem; margin-inline:auto; min-width:0;
+}
 .lc-console *, .lc-console *::before, .lc-console *::after { box-sizing:border-box; }
-.lc-console h1 { margin:.25rem 0 .65rem; }
-.lc-console h2 { margin-top:0; }
-.lc-console p { color:var(--lc-gray); }
-.lc-console .lc-kicker { margin:0; color:var(--lc-accent); font:650 .8rem/1.4 ui-monospace,monospace; letter-spacing:.1em; text-transform:uppercase; }
-.lc-console .lc-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr)); gap:1rem; align-items:start; }
-.lc-console .lc-panel { min-width:0; background:var(--lc-card); border:1px solid var(--lc-line); border-radius:.8rem; padding:clamp(1rem,4vw,1.75rem); }
-.lc-console .lc-single { max-width:32rem; margin:2rem auto; }
-.lc-console .lc-stack > * + * { margin-top:1rem; }
-.lc-console form { display:grid; gap:.6rem; }
-.lc-console button { justify-self:start; }
+.lc-console > header { padding:clamp(1.5rem,5vw,4rem) 0 clamp(1.25rem,3vw,2rem); }
+.lc-console h1, .lc-console h2 { font-weight:400; text-transform:uppercase; text-wrap:balance; }
+.lc-console h1 { margin:.5rem 0 1rem; font-size:clamp(1.9rem,5vw,3rem); line-height:1; letter-spacing:-.01em; }
+.lc-console h2 { margin:0 0 .75rem; font-size:clamp(1.25rem,3vw,1.5rem); line-height:1.16; }
+.lc-console p { color:var(--lc-iron); overflow-wrap:anywhere; }
+.lc-console .lc-kicker, .lc-console label, .lc-console .lc-note, .lc-console summary, .lc-console time {
+  font-size:.6875rem; line-height:1.4; font-weight:400; text-transform:uppercase; letter-spacing:.055em;
+}
+.lc-console .lc-kicker { margin:0; color:var(--lc-ash); }
+.lc-console .lc-grid {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  border-block-end:1px solid var(--lc-rule); border-inline-start:1px solid var(--lc-rule);
+}
+.lc-console .lc-panel {
+  min-width:0; background:var(--lc-white); border:1px solid var(--lc-rule);
+  padding:clamp(1rem,3vw,2rem);
+}
+.lc-console .lc-grid > .lc-panel { border-inline-start:0; border-block-end:0; }
+.lc-console .lc-grid > .lc-panel:last-child:nth-child(odd) { grid-column:1 / -1; }
+.lc-console .lc-single { max-width:34rem; margin:clamp(1.25rem,6vw,5rem) auto; }
+.lc-console .lc-stack > .lc-panel + .lc-panel { border-block-start:0; }
+.lc-console form { display:grid; gap:.65rem; }
+.lc-console label:not(:first-child) { margin-block-start:.2rem; }
+.lc-console button { justify-self:start; max-width:100%; }
 .lc-console .lc-line { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem 1rem; }
+.lc-console .lc-line > div { min-width:0; }
 .lc-console .lc-log { margin:0; padding:0; list-style:none; }
-.lc-console .lc-log li { padding:.75rem 0; border-bottom:1px solid var(--lc-line); overflow-wrap:anywhere; }
-.lc-console .lc-log li:last-child { border-bottom:0; padding-bottom:0; }
-.lc-console .lc-tag { display:inline-block; padding:.25rem .55rem; border-radius:2rem; background:#e7f0e8; color:#234934; font:650 .78rem/1.4 ui-monospace,monospace; }
-.lc-console .lc-tag.is-off { background:#eeefeb; color:#49584f; }
-.lc-console .lc-note { font-size:.9rem; }
-.lc-console .lc-alert { background:#fff3da; border-left:4px solid #a26511; color:#57360d; padding:.7rem; border-radius:.25rem; }
-.lc-console details { padding-top:.25rem; margin-top:.75rem; }
-.lc-console details > form { margin:.5rem 0 1rem; }
-.lc-console .lc-row-title { overflow-wrap:anywhere; }
-.lc-console pre { min-height:0; padding:1rem; }
+.lc-console .lc-log li { padding:.85rem 0; border-block-end:1px solid var(--lc-rule); overflow-wrap:anywhere; }
+.lc-console .lc-log li:last-child { border-block-end:0; padding-block-end:0; }
+.lc-console .lc-tag {
+  display:inline-block; flex-shrink:0; padding:.25rem .6rem; border:1px solid var(--lc-black);
+  border-radius:var(--lc-pill); background:var(--lc-black); color:var(--lc-white);
+  font-size:.6875rem; font-weight:400; line-height:1.2; letter-spacing:.055em; text-transform:uppercase;
+}
+.lc-console .lc-tag.is-off { background:var(--lc-white); color:var(--lc-black); }
+.lc-console .lc-note, .lc-console time { color:var(--lc-ash); font-variant-numeric:tabular-nums; }
+.lc-console .lc-alert {
+  padding:.75rem 1rem; border:1px solid var(--lc-black); border-inline-start-width:3px;
+  background:var(--lc-mist); color:var(--lc-black);
+}
+.lc-console details { margin-block-start:.65rem; border-block-start:1px solid var(--lc-rule); }
+.lc-console summary { width:fit-content; max-width:100%; min-height:44px; padding:.9rem 0; cursor:pointer; color:var(--lc-black); }
+.lc-console summary:hover { text-decoration:underline; text-underline-offset:.2em; }
+.lc-console details > form { margin:.25rem 0 1rem; }
+.lc-console .lc-row-title { font-weight:400; overflow-wrap:anywhere; }
+.lc-console :is(a, button, input, summary):focus-visible { outline:2px solid var(--lc-black); outline-offset:3px; }
+.lc-console pre { min-height:0; padding:1rem; border:1px solid var(--lc-rule); background:var(--lc-mist); white-space:pre-wrap; overflow-wrap:anywhere; }
+@media (max-width:42rem) {
+  .lc-console .lc-grid { grid-template-columns:minmax(0,1fr); }
+  .lc-console > header.lc-line { align-items:flex-start; }
+}
 `;
 
 function auditList(audit) {
@@ -45,7 +77,7 @@ function auditList(audit) {
     '<p>No security events have been recorded yet.</p>';
 }
 
-export function authPage(signup, notice = '') {
+export function authPage(signup, notice = '', signupsOpen = true) {
   const title = signup ? 'Create your account' : 'Sign in';
   const destination = signup ? '/sign-up' : '/sign-in';
   return `<section class="lc-console"><div class="lc-panel lc-single">
@@ -59,7 +91,8 @@ ${notice ? `<p role="alert" class="lc-alert">${escape(notice)}</p>` : ''}
 <input id="lc-password" type="password" name="password" autocomplete="${signup ? 'new-password' : 'current-password'}" required maxlength="256">
 <button class="primary" type="submit">${title}</button>
 </form>
-<p>${signup ? 'Already have an account? <a href="/sign-in">Sign in</a>.' : 'New to Local Commander? <a href="/sign-up">Create an account</a>.'}</p>
+${signup ? '<p>Already have an account? <a href="/sign-in">Sign in</a>.</p>' :
+  signupsOpen ? '<p>New to Local Commander? <a href="/sign-up">Create an account</a>.</p>' : ''}
 </div></section>`;
 }
 

@@ -20,18 +20,60 @@ function page(title, body, status = 200, headers = new Headers(), style = '') {
     "default-src 'none'; style-src 'nonce-" + nonce + "'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · Local Commander</title>
-<style nonce="${nonce}">body{margin:0;background:#f7f7f2;color:#213129;font:16px/1.55 system-ui,sans-serif}
-.wrap{width:min(100% - 2rem,68rem);margin:auto}.site-nav .wrap{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
-.site-nav{border-bottom:1px solid #d6ded7;padding:.65rem 0}nav a{display:inline-block;padding:.25rem}
-main.wrap{padding:2rem 0 4rem}a{color:#174f39;text-underline-offset:.2em}
-input,button{font:inherit;padding:.6rem .8rem;border:1px solid #688477;border-radius:.35rem}
-input{width:100%;box-sizing:border-box;min-width:0}button{cursor:pointer;color:#174f39;background:#fff}
-button.primary{background:#174f39;color:#fff}button:hover{filter:brightness(.92)}
-:focus-visible{outline:3px solid #21795b;outline-offset:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+<style nonce="${nonce}">
+:root{
+  color-scheme:light;
+  --lc-black:#000;--lc-white:#fff;--lc-rule:#cacaca;--lc-mist:#f1f1f1;
+  --lc-iron:#404040;--lc-ash:#616161;
+  --lc-font:"Inter","Helvetica Neue",Arial,system-ui,sans-serif;--lc-pill:9999px;
+  --lc-gutter:clamp(16px,4vw,56px);--lc-section:clamp(48px,6vw,80px)
+}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--lc-white);color:var(--lc-black);font:400 16px/1.5 var(--lc-font);overflow-wrap:break-word}
+h1,h2,h3,strong,b{font-weight:400}
+h1,h2,h3{margin:0;line-height:1.1}
+h1{font-size:clamp(2rem,4.8vw,3rem);line-height:.97;letter-spacing:-.48px;text-transform:uppercase}
+h2{font-size:clamp(1.4rem,3.2vw,2rem);letter-spacing:-.16px;text-transform:uppercase}
+p{margin:0 0 1rem}
+a{color:inherit;text-underline-offset:.2em}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:2px solid var(--lc-black);outline-offset:4px}
+.lc-wrap{width:min(100%,1440px);margin-inline:auto;padding-inline:var(--lc-gutter)}
+.lc-skip{position:absolute;z-index:1;inset-inline-start:var(--lc-gutter);top:8px;transform:translateY(-180%);padding:10px 16px;background:var(--lc-white);border:1px solid var(--lc-black)}
+.lc-skip:focus{transform:none}
+.lc-site-nav{border-bottom:1px solid var(--lc-rule);background:var(--lc-white)}
+.lc-nav-inner{min-height:68px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:16px}
+.lc-wordmark{display:inline-grid;place-items:center;min-height:40px;padding:9px 16px;background:var(--lc-black);color:var(--lc-white);text-decoration:none;text-transform:uppercase;font-size:13px;letter-spacing:.09em;white-space:nowrap}
+.lc-doc-link,.lc-nav-links a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;text-decoration:none;text-transform:uppercase;font-size:11px;letter-spacing:.05em}
+.lc-doc-link:hover,.lc-nav-links a:hover{text-decoration:underline}
+.lc-nav-links{justify-self:end;display:flex;gap:12px;align-items:center}
+main.lc-wrap{padding-block:var(--lc-section)}
+main.lc-wide{padding:0}
+input,button,textarea{font:inherit;color:inherit}
+input,textarea{width:100%;min-width:0;min-height:44px;padding:10px 12px;border:1px solid var(--lc-ash);border-radius:0;background:var(--lc-white)}
+button,.lc-pill{min-height:44px;display:inline-flex;align-items:center;justify-content:center;padding:10px 22px;border:1px solid var(--lc-black);border-radius:var(--lc-pill);background:var(--lc-white);color:var(--lc-black);font-size:11px;line-height:1.15;letter-spacing:.05em;text-decoration:none;text-transform:uppercase}
+button{cursor:pointer}
+button:hover,.lc-pill:hover{background:var(--lc-mist)}
+button.primary,.lc-pill.primary{background:var(--lc-black);color:var(--lc-white)}
+button.primary:hover,.lc-pill.primary:hover{background:var(--lc-iron)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.lc-error{max-width:36rem;display:grid;gap:18px;border:1px solid var(--lc-rule);padding:clamp(16px,4vw,32px)}
+.lc-error .lc-pill{justify-self:start}
+@media(max-width:40rem){
+  .lc-nav-inner{grid-template-columns:1fr 1fr;gap:0 12px;padding-top:10px}
+  .lc-wordmark{grid-row:1;grid-column:1/-1;justify-self:center}
+  .lc-doc-link{grid-row:2;grid-column:1}
+  .lc-nav-links{grid-row:2;grid-column:2;gap:4px}
+  .lc-doc-link,.lc-nav-links a{padding-inline:4px}
+}
 ${consoleStyle}${style}</style></head><body>
-<header class="site-nav"><div class="wrap"><a href="/">Local Commander</a>
-<nav aria-label="Site"><a href="/docs">Docs</a> <a href="/dashboard">Dashboard</a> <a href="/sign-in">Sign in</a></nav></div></header>
-<main class="wrap">${body}</main></body></html>`, { status, headers });
+<a class="lc-skip" href="#main-content">Skip to content</a>
+<header class="lc-site-nav"><div class="lc-wrap lc-nav-inner">
+<a class="lc-doc-link" href="/docs">Docs</a>
+<a class="lc-wordmark" href="/">Local Commander</a>
+<nav class="lc-nav-links" aria-label="Account"><a href="/dashboard">Dashboard</a><a href="/sign-in">Sign in</a></nav>
+</div></header>
+<main id="main-content" class="lc-wrap${style ? ' lc-wide' : ''}">${body}</main></body></html>`, { status, headers });
 }
 
 async function boundedText(request, limit) {
@@ -56,7 +98,7 @@ async function formData(request) {
   if (!request.headers.get('Content-Type')?.startsWith('application/x-www-form-urlencoded')) throw new Error('Invalid form');
   return new URLSearchParams(await boundedText(request, 8192));
 }
-const bad = (message, status = 400) => page('Request not completed', `<h1>Request not completed</h1><p>${escape(message)}</p><p><a href="/dashboard">Back to dashboard</a></p>`, status);
+const bad = (message, status = 400) => page('Request not completed', `<section class="lc-error"><h1>Request not completed</h1><p>${escape(message)}</p><a class="lc-pill" href="/dashboard">Back to dashboard</a></section>`, status);
 const allowed = new Map([
   ['/', ['GET', 'HEAD']], ['/docs', ['GET', 'HEAD']], ['/sign-up', ['GET', 'POST']],
   ['/sign-in', ['GET', 'POST']], ['/sign-out', ['POST']], ['/dashboard', ['GET']],
@@ -68,6 +110,7 @@ export async function webRequest(request, env) {
   const { origin, pathname: path } = new URL(request.url);
   const method = request.method;
   const db = env.SAAS_DB;
+  const signupsOpen = env.SAAS_SIGNUPS === 'open';
   if (!allowed.has(path)) return null;
   if (!allowed.get(path).includes(method)) return new Response(null, { status: 405, headers: { Allow: allowed.get(path).join(', ') } });
 
@@ -84,28 +127,28 @@ export async function webRequest(request, env) {
   }
   if (method === 'POST' && request.headers.get('Origin') !== origin) return bad('Submit this form from Local Commander.', 403);
   if (path === '/' || path === '/docs') {
-    const response = path === '/' ? page('Connect your devices', marketingPage(), 200, new Headers(), marketingStyle)
+    const response = path === '/' ? page('Connect your devices', marketingPage({ signupsOpen }), 200, new Headers(), marketingStyle)
       : page('Connection guide', docsPage());
     return method === 'HEAD' ? new Response(null, { headers: response.headers }) : response;
   }
   if (path === '/sign-in' || path === '/sign-up') {
     const signup = path === '/sign-up';
     const title = signup ? 'Create account' : 'Sign in';
-    if (signup && env.SAAS_SIGNUPS !== 'open') return bad('Account registration is not open on this relay.', 403);
-    if (method === 'GET') return page(title, authPage(signup));
+    if (signup && !signupsOpen) return bad('Account registration is not open on this relay.', 403);
+    if (method === 'GET') return page(title, authPage(signup, '', signupsOpen));
     let form;
     try { form = await formData(request); } catch { return bad('Invalid form submission.'); }
     const email = auth.normalizeEmail(form.get('email'));
     const password = form.get('password');
     if (!await auth.throttle(db, request, signup ? 'signup' : 'signin', email)) {
-      return page(title, authPage(signup, 'Too many attempts. Try again in a few minutes.'), 429);
+      return page(title, authPage(signup, 'Too many attempts. Try again in a few minutes.', signupsOpen), 429);
     }
     if (signup && (!email || !auth.validPassword(password))) {
       return page(title, authPage(true, 'Enter an email address and a password of 15 to 256 characters.'), 400);
     }
     const account = signup ? await auth.signup(db, email, password) : await auth.signin(db, email, password);
     if (!account) return page(title, authPage(signup, signup ? 'Could not create that account. Try signing in if you already registered.'
-      : 'Sign-in failed. Check your account email and password.'), 403);
+      : 'Sign-in failed. Check your account email and password.', signupsOpen), 403);
     const headers = new Headers();
     await auth.startSession(db, account, headers);
     return redirect('/dashboard', headers);

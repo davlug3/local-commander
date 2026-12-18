@@ -1,87 +1,109 @@
 export const marketingStyle = `
-.lc-home { --lc-ink: #ecf3ee; --lc-muted: #adbbb2; --lc-line: #354940; --lc-panel: #1b2923; --lc-accent: #b9f58e;
-  box-sizing: border-box; color: var(--lc-ink); background: #101b16; padding: clamp(1.25rem,4vw,3rem);
-  border-radius: 1rem; font: 1rem/1.6 system-ui,sans-serif; }
-.lc-home *, .lc-home *::before, .lc-home *::after { box-sizing: inherit; }
-.lc-home p { color: var(--lc-muted); margin: 0; }
-.lc-home a { color: var(--lc-ink); text-underline-offset: .2em; }
-.lc-home a:focus-visible { outline: 2px solid var(--lc-accent); outline-offset: 4px; }
-.lc-home nav, .lc-home footer { display:flex; justify-content:space-between; align-items:center; gap:.75rem 1.5rem; flex-wrap:wrap; }
-.lc-home nav { padding-bottom: 1.25rem; border-bottom: 1px solid var(--lc-line); }
-.lc-home nav a, .lc-home footer a { display:inline-flex; align-items:center; min-height:44px; }
-.lc-home .lc-brand { font-weight:800; letter-spacing:-.02em; }
-.lc-home .lc-links { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem 1.25rem; }
-.lc-home .lc-hero { display:grid; grid-template-columns: 1.2fr minmax(0,1fr); align-items:center; gap:clamp(2rem,5vw,4rem); padding:clamp(2.5rem,7vw,6rem) 0; }
-.lc-home .lc-kicker { color:var(--lc-accent); font: 700 .78rem/1.5 ui-monospace,monospace; text-transform:uppercase; letter-spacing:.11em; }
-.lc-home h1 { margin:.6rem 0 1rem; color:var(--lc-ink); font-size:clamp(2.5rem,6.4vw,5rem); letter-spacing:-.065em; line-height:.98; text-wrap:balance; }
-.lc-home h2 { color:var(--lc-ink); margin:0 0 1rem; font-size:clamp(1.75rem,4vw,2.65rem); letter-spacing:-.045em; line-height:1.12; }
-.lc-home h3 { color:var(--lc-ink); margin:.4rem 0 .4rem; font-size:1.1rem; }
-.lc-home .lc-actions { margin-top:1.5rem; display:flex; flex-wrap:wrap; gap:.6rem .9rem; align-items:center; }
-.lc-home .lc-button { min-height:44px; display:inline-flex; align-items:center; padding:.5rem 1rem; border-radius:.4rem;
-  background:var(--lc-accent); color:#152617; font-weight:750; text-decoration:none; }
-.lc-home .lc-button:hover { background:#d9f9c4; }
-.lc-home .lc-text-button { min-height:44px; display:inline-flex; align-items:center; }
-.lc-home .lc-console, .lc-home .lc-card { border:1px solid var(--lc-line); border-radius:.75rem; background:var(--lc-panel); }
-.lc-home .lc-console { overflow:hidden; margin:0; }
-.lc-home .lc-console figcaption { padding:.6rem 1rem; border-bottom:1px solid var(--lc-line); font-size:.82rem; }
-.lc-home .lc-console pre { margin:0; min-height:0; border:0; color:var(--lc-ink); background:none; padding:1rem;
-  white-space:pre-wrap; overflow-wrap:anywhere; font: .86rem/1.8 ui-monospace,monospace; }
-.lc-home .lc-prompt { color:var(--lc-accent); }
-.lc-home .lc-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.8rem; }
-.lc-home .lc-card { padding:1.15rem; }
-.lc-home .lc-card p { font-size:.95rem; }
-.lc-home .lc-steps { padding:clamp(2.3rem,6vw,4rem) 0; }
-.lc-home .lc-steps ol { margin:0; padding-left:1.45rem; }
-.lc-home .lc-steps li { margin:.45rem 0; padding:0; border:0; color:var(--lc-muted); }
-.lc-home .lc-steps li::marker { color:var(--lc-accent); font-weight:700; }
-.lc-home .lc-steps strong { color:var(--lc-ink); }
-.lc-home footer { border-top:1px solid var(--lc-line); padding-top:1rem; }
-@media (max-width:48rem) { .lc-home .lc-hero { grid-template-columns:1fr; } }
-@media (max-width:42rem) { .lc-home .lc-grid { grid-template-columns:1fr; } }
+.lc-home { --lc-catalog-inset: clamp(1rem, 4vw, 4rem); color: var(--lc-black);
+  background: var(--lc-white); font: 400 1rem/1.5 var(--lc-font); text-align: left; }
+.lc-home :where(h1,h2,h3,p,ol,dl,dd,figure,pre) { margin: 0; }
+.lc-home :where(h1,h2,h3) { font-weight: 400; text-transform: uppercase; text-align: left; }
+.lc-home h1 { margin-block: .7rem 1rem; font-size: clamp(2.5rem, 5vw, 3rem);
+  line-height: .97; letter-spacing: -.48px; }
+.lc-home h2 { margin-block: .6rem .8rem; font-size: clamp(1.75rem, 3vw, 2rem); line-height: .97; letter-spacing: -.005em; }
+.lc-home h3 { margin-block: .6rem .5rem; font-size: clamp(1.15rem, 2vw, 1.5rem); line-height: 1.12; }
+.lc-home p { color: var(--lc-iron); max-width: 47ch; }
+.lc-home .lc-kicker, .lc-home .lc-prompt-label, .lc-home .lc-cell dt {
+  font-size: .6875rem; line-height: 1.15; text-transform: uppercase;
+  letter-spacing: .045em; font-weight: 400; font-variant-numeric: tabular-nums; }
+.lc-home .lc-kicker { color: var(--lc-ash); }
+.lc-home .lc-hero { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-block: 1px solid var(--lc-rule); }
+.lc-home .lc-hero-copy, .lc-home .lc-hero-spec { display: grid; align-content: center;
+  min-width: 0; min-height: clamp(24rem, 37vw, 33rem); padding: var(--lc-catalog-inset); }
+.lc-home .lc-hero-spec { border-inline-start: 1px solid var(--lc-rule); background: var(--lc-mist); }
+.lc-home .lc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: 1.5rem; }
+.lc-home a.lc-button { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px;
+  padding: .65rem 1.375rem; border: 1px solid var(--lc-black); border-radius: var(--lc-pill);
+  color: var(--lc-black); background: var(--lc-white); text-decoration: none;
+  text-transform: uppercase; font: 400 .6875rem/1.15 var(--lc-font); letter-spacing: .045em; }
+.lc-home a.lc-button-primary { color: var(--lc-white); background: var(--lc-black); }
+.lc-home a.lc-button:hover { color: var(--lc-white); background: var(--lc-black); }
+.lc-home a.lc-button-primary:hover { color: var(--lc-black); background: var(--lc-white); }
+.lc-home a.lc-button:focus-visible { outline: 2px solid var(--lc-black); outline-offset: 3px; }
+.lc-home .lc-equipment { border: 1px solid var(--lc-black); background: var(--lc-white); }
+.lc-home .lc-equipment figcaption { display: flex; flex-wrap: wrap; gap: .5rem 1rem; justify-content: space-between;
+  padding: .75rem 1rem; color: var(--lc-white); background: var(--lc-black); }
+.lc-home .lc-equipment pre { min-height: 0; border: 0; padding: 1.25rem 1rem;
+  color: var(--lc-black); background: var(--lc-white); white-space: pre-wrap; overflow-wrap: anywhere;
+  text-transform: none; font: 400 clamp(.75rem, 1.3vw, .875rem)/1.5 ui-monospace, monospace; }
+.lc-home .lc-manifest { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--lc-rule); }
+.lc-home .lc-manifest > div { min-width: 0; padding: .75rem; }
+.lc-home .lc-manifest > div + div { border-inline-start: 1px solid var(--lc-rule); }
+.lc-home .lc-manifest dt { color: var(--lc-ash); }
+.lc-home .lc-manifest dd { margin-top: .3rem; font-size: .8125rem; overflow-wrap: anywhere; }
+.lc-home .lc-band { padding: clamp(2.5rem, 6vw, 5rem) var(--lc-catalog-inset) 1.5rem; }
+.lc-home .lc-grid, .lc-home .lc-setup-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 0; border-block: 1px solid var(--lc-rule); }
+.lc-home .lc-grid > *, .lc-home .lc-setup-list > li { min-width: 0; padding: clamp(1rem, 2vw, 1.5rem) var(--lc-catalog-inset); border: 0; }
+.lc-home .lc-grid > * + *, .lc-home .lc-setup-list > li + li { border-inline-start: 1px solid var(--lc-rule); }
+.lc-home .lc-setup-list { list-style-type: none; }
+.lc-home .lc-spec-close { padding: 0 var(--lc-catalog-inset) clamp(2.5rem, 6vw, 5rem); }
+@media (max-width: 46rem) {
+  .lc-home .lc-hero, .lc-home .lc-grid, .lc-home .lc-setup-list { grid-template-columns: 1fr; }
+  .lc-home .lc-hero-copy, .lc-home .lc-hero-spec { min-height: auto; padding-block: 2rem; }
+  .lc-home .lc-hero-spec, .lc-home .lc-grid > * + *, .lc-home .lc-setup-list > li + li {
+    border-inline-start: 0; border-top: 1px solid var(--lc-rule); }
+}
 `;
 
-export function marketingPage() {
+export function marketingPage({ signupsOpen = false } = {}) {
+  const accountHref = signupsOpen ? "/sign-up" : "/sign-in";
+  const accountLabel = signupsOpen ? "Create an account" : "Sign in";
+  const firstStepTitle = signupsOpen ? "Create your account" : "Sign in to your account";
   return `<div class="lc-home">
-    <nav aria-label="Product navigation">
-      <a class="lc-brand" href="/">Local Commander</a>
-      <div class="lc-links"><a href="/docs">Docs</a><a href="/sign-in">Sign in</a></div>
-    </nav>
     <section class="lc-hero" aria-labelledby="lc-hero-title">
-      <div>
-        <p class="lc-kicker">Your workspace stays yours</p>
+      <div class="lc-hero-copy">
+        <p class="lc-kicker">LC / Workspace connection</p>
         <h1 id="lc-hero-title">Your tools. Your machine. Your call.</h1>
         <p>Connect an MCP client to your Linux, WSL, or Termux workspace. Check Git status and monitor jobs without moving the project off your machine.</p>
         <div class="lc-actions">
-          <a class="lc-button" href="/sign-up">Create an account</a>
-          <a class="lc-text-button" href="/docs">Read the setup guide</a>
+          <a class="lc-button lc-button-primary" href="${accountHref}">${accountLabel}</a>
+          <a class="lc-button" href="/docs">Read the setup guide</a>
         </div>
       </div>
-      <figure class="lc-console">
-        <figcaption>Example · connected workspace</figcaption>
-        <pre><span class="lc-prompt">$</span> git status --short
+      <div class="lc-hero-spec">
+        <figure class="lc-equipment">
+          <figcaption class="lc-prompt-label"><span>Connected workspace</span><span>01 / Example</span></figcaption>
+          <pre><code>$ git status --short
  M src/config.ts
-?? tests/config.test.ts
-
-<span class="lc-prompt">✓</span> Status returned from your device.</pre>
-      </figure>
-    </section>
-    <section aria-labelledby="lc-controls-title">
-      <h2 id="lc-controls-title">You choose what connects</h2>
-      <div class="lc-grid">
-        <article class="lc-card"><p class="lc-kicker">01 · Accounts</p><h3>Separate workspaces</h3><p>Your account keeps connections and device activity separate from other accounts. The same device name on two accounts does not link them.</p></article>
-        <article class="lc-card"><p class="lc-kicker">02 · Headless</p><h3>No browser on the host</h3><p>Headless mode starts off. Turn it on in account settings and set a separate, reusable headless password that you can change or revoke.</p></article>
-        <article class="lc-card"><p class="lc-kicker">03 · Shell</p><h3>Local approval controls</h3><p>Signing in does not grant shell access. Enable shell access on the host separately and choose whether to approve commands one at a time or for the session.</p></article>
+?? tests/config.test.ts</code></pre>
+          <dl class="lc-manifest">
+            <div class="lc-cell"><dt>Device</dt><dd>Workstation</dd></div>
+            <div class="lc-cell"><dt>Client</dt><dd>MCP</dd></div>
+            <div class="lc-cell"><dt>Shell</dt><dd>Local approval</dd></div>
+          </dl>
+        </figure>
       </div>
     </section>
-    <section class="lc-steps" aria-labelledby="lc-start-title">
-      <h2 id="lc-start-title">From account to workspace</h2>
-      <ol>
-        <li><strong>Create your account.</strong> Start with the default security settings, or enable headless mode if your host has no browser.</li>
-        <li><strong>Connect your device.</strong> Run the host client from the project directory on Linux, WSL, or Termux.</li>
-        <li><strong>Connect your MCP client.</strong> Select your device and check its Git status to verify the connection.</li>
-      </ol>
-      <div class="lc-actions"><a class="lc-button" href="/sign-up">Get started</a></div>
+    <section aria-labelledby="lc-controls-title">
+      <div class="lc-band">
+        <p class="lc-kicker">System / 01</p>
+        <h2 id="lc-controls-title">You choose what connects</h2>
+      </div>
+      <div class="lc-grid">
+        <article><p class="lc-kicker">01 / Accounts</p><h3>Separate workspaces</h3><p>Your account keeps connections and device activity separate from other accounts. The same device name on two accounts does not link them.</p></article>
+        <article><p class="lc-kicker">02 / Headless</p><h3>No browser on the host</h3><p>Headless mode starts off. Turn it on in account settings and set a separate, reusable password that you can change or revoke.</p></article>
+        <article><p class="lc-kicker">03 / Shell</p><h3>Local approval controls</h3><p>Signing in does not grant shell access. Enable shell access on the host separately and choose whether to approve commands one at a time or for the session.</p></article>
+      </div>
     </section>
-    <footer><span class="lc-brand">Local Commander</span><div class="lc-links"><a href="/docs">Documentation</a><a href="/sign-in">Sign in</a></div></footer>
+    <section aria-labelledby="lc-start-title">
+      <div class="lc-band">
+        <p class="lc-kicker">System / 02</p>
+        <h2 id="lc-start-title">From account to workspace</h2>
+      </div>
+      <ol class="lc-setup-list" role="list">
+        <li><p class="lc-kicker">Step 01</p><h3>${firstStepTitle}</h3><p>Keep the default security settings, or enable headless mode if your host has no browser.</p></li>
+        <li><p class="lc-kicker">Step 02</p><h3>Connect your device</h3><p>Run the host client from the project directory on Linux, WSL, or Termux.</p></li>
+        <li><p class="lc-kicker">Step 03</p><h3>Connect your MCP client</h3><p>Select your device and check its Git status to verify the connection.</p></li>
+      </ol>
+      <div class="lc-spec-close"><div class="lc-actions"><a class="lc-button" href="/docs">View installation steps</a></div></div>
+    </section>
   </div>`;
 }
