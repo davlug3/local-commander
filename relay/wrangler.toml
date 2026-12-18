@@ -1,6 +1,7 @@
 name = "local-commander"
 main = "worker.mjs"
 compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
 [[kv_namespaces]]

@@ -1,7 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { OAuthProvider, authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
 
-const devicePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
+import * as saas from "./saas-auth.mjs";
+import { saasAuthorize, webRequest } from "./saas-web.mjs";
+
+const devicePattern = saas.devicePattern;
+const saasEnabled = env => env.SAAS_MODE === "enabled";
 const deviceField = {
   type: "string", pattern: devicePattern.source,
   description: "Paired device name. Omit to use the default device.",
@@ -335,6 +339,7 @@ ${body}
 }
 
 async function authorize(request, env) {
+  if (saasEnabled(env)) return saasAuthorize(request, env, roleFor, deviceFor);
   const url = new URL(request.url);
   const provider = env.OAUTH_PROVIDER;
   let stage = "authorization-request";
@@ -426,17 +431,18 @@ async function authorize(request, env) {
   }
 }
 
-async function hostRequest(request, env, path, device) {
+async function hostRequest(request, env, path, device, tenant = null) {
   if (path === hostPrefix + "poll") {
     if (request.headers.get("X-Local-Commander-Heartbeat") === "1") {
-      await relay(env, "/heartbeat", { device }, "@dashboard");
+      if (tenant) await saas.touchDevice(env.SAAS_DB, tenant.account, tenant.deviceId);
+      else await relay(env, "/heartbeat", { device }, "@dashboard");
     }
-    return relay(env, "/poll", {}, device);
+    return relay(env, "/poll", {}, device, tenant);
   }
   if (path !== hostPrefix + "result") return new Response(null, { status: 404 });
   const raw = await request.text();
   if (raw.length > 620_000) return new Response(null, { status: 413 });
-  try { return await relay(env, "/result", JSON.parse(raw), device); }
+  try { return await relay(env, "/result", JSON.parse(raw), device, tenant); }
   catch { return new Response(null, { status: 400 }); }
 }
 
@@ -446,17 +452,29 @@ const oauthOptions = {
     async fetch(request, env, ctx) {
       const path = new URL(request.url).pathname;
       if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
-      if (ctx.props?.owner !== true) return new Response(null, { status: 403 });
+      const tenantMode = saasEnabled(env);
+      let account = null;
+      if (tenantMode) {
+        account = await saas.accountForGrant(env.SAAS_DB, ctx.props?.tenant, ctx.props?.epoch);
+        if (!account) return new Response(null, { status: 403 });
+      } else if (ctx.props?.owner !== true) return new Response(null, { status: 403 });
       if (path.startsWith(hostPrefix)) {
         if (ctx.props.role !== "host") return new Response(null, { status: 403 });
+        if (tenantMode) {
+          const device = await saas.activeDevice(env.SAAS_DB, account, ctx.props.device);
+          if (!device || device.id !== ctx.props.deviceId) return new Response(null, { status: 403 });
+          return hostRequest(request, env, path, device.name, { account, deviceId: device.id });
+        }
         return hostRequest(request, env, path, ctx.props.device ?? "default");
       }
       if (path === "/mcp/dashboard") {
-        if (ctx.props.role !== "dashboard") return new Response(null, { status: 403 });
+        if (tenantMode || ctx.props.role !== "dashboard") return new Response(null, { status: 403 });
         return relay(env, "/devices", {}, "@dashboard");
       }
       if (path !== "/mcp") return new Response(null, { status: 404 });
-      if (ctx.props.role === "host" || ctx.props.role === "dashboard") return new Response(null, { status: 403 });
+      if (tenantMode ? ctx.props.role !== "mcp" : ["host", "dashboard"].includes(ctx.props.role)) {
+        return new Response(null, { status: 403 });
+      }
       const raw = await request.text();
       if (raw.length > 65536) return new Response(null, { status: 413 });
       let message;
@@ -481,11 +499,12 @@ const oauthOptions = {
       const args = params?.arguments ?? {};
       if (params?.name === listDevicesSchema.name && typeof args === "object" &&
           !Array.isArray(args) && Object.keys(args).length === 0) {
-        const registry = await relay(env, "/devices", {}, "@dashboard");
-        const { devices } = await registry.json();
+        const devices = tenantMode ? await saas.listActiveDevices(env.SAAS_DB, account) :
+          (await (await relay(env, "/devices", {}, "@dashboard")).json()).devices;
         const now = Date.now();
         const rows = devices.map(({ name, lastSeen }) =>
-          name + " · " + (now - lastSeen < 90_000 ? "Online" : "Offline") + " · " + new Date(lastSeen).toISOString());
+          name + " · " + (lastSeen && now - lastSeen < 90_000 ? "Online" : "Offline") +
+          (lastSeen ? " · " + new Date(lastSeen).toISOString() : ""));
         return rpc(id, { content: [{ type: "text", text: rows.join("\n") || "No devices have checked in yet." }] });
       }
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpc(id, null, -32602, "Invalid arguments");
@@ -511,7 +530,13 @@ const oauthOptions = {
       } else {
         return rpc(id, null, -32602, "Invalid tool or arguments");
       }
-      const response = await relay(env, "/call", job, device);
+      let tenant = null;
+      if (tenantMode) {
+        const registered = await saas.activeDevice(env.SAAS_DB, account, device);
+        if (!registered) return rpc(id, failure("No active device with that name in your account."));
+        tenant = { account, deviceId: registered.id };
+      }
+      const response = await relay(env, "/call", job, device, tenant);
       return rpc(id, await response.json());
     },
   },
@@ -530,8 +555,10 @@ function rpc(id, result, code, message) {
   return json({ jsonrpc: "2.0", id, ...(code ? { error: { code, message } } : { result }) });
 }
 
-function relay(env, path, data, device) {
-  const stub = env.RELAY.get(env.RELAY.idFromName(device === "default" ? "single-host" : "device:" + device));
+function relay(env, path, data, device, tenant = null) {
+  const lane = tenant ? "tenant:" + tenant.account.id + ":device:" + tenant.deviceId :
+    device === "default" ? "single-host" : "device:" + device;
+  const stub = env.RELAY.get(env.RELAY.idFromName(lane));
   return stub.fetch("https://relay.internal" + path, { method: "POST", body: JSON.stringify(data) });
 }
 
@@ -816,11 +843,26 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.RELAY_ORIGIN) return new Response(null, { status: 404 });
-    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/") {
+    if (saasEnabled(env)) {
+      if (!env.SAAS_DB) return new Response("The account database is unavailable.", { status: 503 });
+      const response = await webRequest(request, env);
+      if (response) return response;
+      if (url.pathname.startsWith("/pair/") || url.pathname.startsWith("/pair-pin/")) {
+        return new Response(null, { status: 404 });
+      }
+      const token = saas.headlessToken(request);
+      if (token && url.pathname.startsWith(hostPrefix)) {
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        const session = await saas.accountForHost(env.SAAS_DB, token);
+        if (!session) return new Response(null, { status: 401 });
+        return hostRequest(request, env, url.pathname, session.name, { account: session, deviceId: session.device_id });
+      }
+    }
+    if (!saasEnabled(env) && (request.method === "GET" || request.method === "HEAD") && url.pathname === "/") {
       const response = await readmeHome();
       return request.method === "HEAD" ? new Response(null, response) : response;
     }
-    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/install") {
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/install" && !saasEnabled(env)) {
       return Response.redirect(installerURL, 302);
     }
     if (request.method === "GET" && url.pathname === "/dashboard") return remoteDashboard();
@@ -853,5 +895,8 @@ export default {
       requiredScopes: ["mcp:read"],
     });
     return oauth.fetch(request, env, ctx);
+  },
+  async scheduled(_controller, env) {
+    if (saasEnabled(env) && env.SAAS_DB) await saas.cleanup(env.SAAS_DB);
   },
 };
