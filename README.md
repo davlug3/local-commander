@@ -3,6 +3,10 @@
 Connect ChatGPT to your Linux, WSL, Termux, or Colab environment. Run shell
 commands, check Git status, monitor background jobs, and view authorized image previews on a selected device.
 
+## SaaS preview
+
+See the [SaaS setup and security guide](relay/SAAS.md) for the separate account-based relay, admin setup, and headless password flow. The quick start below applies to the existing single-owner relay.
+
 ## Quick start
 
 Run this on the machine you want to connect. Start the client from your project

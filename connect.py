@@ -12,6 +12,8 @@ import os
 import re
 import signal
 import socket
+import stat
+import warnings
 import shutil
 import subprocess
 import tempfile
@@ -68,10 +70,12 @@ def open_sign_in_browser(url):
 
 
 class OAuth:
-    def __init__(self, origin, device="default", headless=False):
+    def __init__(self, origin, device="default", headless=False, account=None):
         self.origin = origin
         self.device = device
         self.headless = headless
+        self.account = account
+        self._headless_password = None
         self.callback_path = "/callback" if device == "default" else f"/callback/{device}"
         self.resource = origin + "/mcp"
         self.opener = build_opener(NoRedirects())
@@ -93,6 +97,8 @@ class OAuth:
             return None if response.status == 204 else json.loads(response.read(65_536))
 
     def sign_in(self):
+        if self.headless and self.account:
+            return self.sign_in_with_headless_password()
         state = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -154,6 +160,39 @@ class OAuth:
         if len(callback.get("code", [])) != 1 or callback.get("iss") != [self.origin]:
             raise ValueError("Sign-in was denied, timed out, or returned an invalid issuer.")
         return self.exchange_code(redirect, callback["code"][0], verifier)
+
+    def sign_in_with_headless_password(self):
+        if self._headless_password is None:
+            secret_file = os.environ.get("LC_HEADLESS_PASSWORD_FILE")
+            if secret_file:
+                if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "getuid"):
+                    raise ValueError("Password files require a POSIX host; use the hidden prompt instead.")
+                fd = os.open(secret_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, encoding="utf-8", newline="") as secret:
+                    details = os.fstat(secret.fileno())
+                    if (not stat.S_ISREG(details.st_mode) or details.st_mode & 0o077
+                            or details.st_uid != os.getuid()):
+                        raise ValueError("Use a regular password file owned by you with no group or other access.")
+                    password = secret.read(1025).removesuffix("\n").removesuffix("\r")
+            else:
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("error", getpass.GetPassWarning)
+                        password = getpass.getpass("Headless password: ")
+                except (getpass.GetPassWarning, EOFError):
+                    raise ValueError("Use a terminal or configure LC_HEADLESS_PASSWORD_FILE.") from None
+            if not 15 <= len(password) <= 256:
+                raise ValueError("The headless password must have 15 to 256 characters.")
+            self._headless_password = password
+        try:
+            return self.post("/api/host/session", {
+                "account": self.account, "password": self._headless_password, "device": self.device,
+            })
+        except HTTPError as error:
+            self._headless_password = None
+            if error.code in (400, 403, 404, 429):
+                raise ValueError("Headless sign-in denied. Check the account email, device, password and dashboard settings, then try again later.") from None
+            raise
 
     def prepare_sign_in(self, redirect, state, challenge):
         registration = self.post("/register", {
@@ -600,7 +639,8 @@ def main():
     parser.add_argument("--allow-shell", action="store_true", help="Enable shell requests with local approval")
     parser.add_argument("--approve-all-session", action="store_true",
                         help="Confirm once locally to approve commands using the host default or session approval until this client exits")
-    parser.add_argument("--headless", action="store_true", help="Sign in using a browser on another device")
+    parser.add_argument("--headless", action="store_true", help="Sign in without a local browser")
+    parser.add_argument("--account", help="Account email for SaaS headless password sign-in")
     parser.add_argument("--image-root", action="append", default=[], help="Explicitly authorize image reads beneath this directory (repeatable)")
     args = parser.parse_args()
     try:
@@ -613,13 +653,15 @@ def main():
         args.device = hostname_device()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.device):
         parser.error("--device must start with a lowercase letter or digit and contain at most 32 letters, digits or hyphens")
+    if args.account and not args.headless:
+        parser.error("--account requires --headless")
     if args.approve_all_session and not args.allow_shell:
         parser.error("--approve-all-session requires --allow-shell")
     url = urlsplit(args.relay.rstrip("/"))
     if url.scheme != "https" or not url.hostname or url.username or url.password or url.path or url.query or url.fragment:
         parser.error("Provide an HTTPS origin with no path.")
     origin = f"https://{url.netloc.lower()}"
-    oauth = OAuth(origin, args.device, args.headless)
+    oauth = OAuth(origin, args.device, args.headless, args.account)
     if args.approve_all_session and not confirm_session_shell(origin):
         sys.exit("Session-wide shell access was not approved.")
     tokens = oauth.sign_in()
@@ -674,5 +716,5 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(0)
-    except (ValueError, KeyError, URLError, TimeoutError) as error:
+    except (ValueError, KeyError, OSError) as error:
         sys.exit(f"Local Commander: {error}")

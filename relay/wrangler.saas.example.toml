@@ -1,0 +1,32 @@
+# Copy to wrangler.saas.toml, set unique staging identifiers, then provision.
+# Never point this configuration at the single-owner production storage.
+name = "local-commander-saas-preview"
+main = "worker.mjs"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "REPLACE_WITH_NEW_KV_ID"
+
+[[d1_databases]]
+binding = "SAAS_DB"
+database_name = "local-commander-saas-preview"
+database_id = "REPLACE_WITH_NEW_D1_ID"
+migrations_dir = "migrations"
+
+[durable_objects]
+bindings = [{ name = "RELAY", class_name = "Relay" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Relay"]
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+RELAY_ORIGIN = "https://local-commander-saas-preview.REPLACE.workers.dev"
+SAAS_MODE = "enabled"
+SAAS_SIGNUPS = "closed"
