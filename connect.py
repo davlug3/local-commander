@@ -114,7 +114,7 @@ class OAuth:
                     print("Enter exactly six digits.", file=sys.stderr)
                     continue
                 try:
-                    result = self.post("/pair-pin/redeem", {"state": state, "pin": pin, "verifier": verifier})
+                    result = self.post("/pair-pin/redeem", {"state": state, "pin": pin, "verifier": verifier, "device": self.device, "client_id": getattr(self, "client_id", None)})
                     return self.exchange_code(redirect, result["code"], verifier)
                 except HTTPError as error:
                     if error.code == 410:

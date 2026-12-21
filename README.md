@@ -16,7 +16,7 @@ directory.
 curl -fSsL https://local-commander.davlug3.workers.dev/install | bash
 
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
-  --allow-shell --approve-all-session --headless https://local-commander.davlug3.workers.dev
+  --headless https://local-commander.davlug3.workers.dev
 ```
 
 1. Open the sign-in link, then enter the six-digit code in the terminal.

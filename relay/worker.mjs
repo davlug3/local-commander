@@ -100,6 +100,13 @@ async function matches(candidate, secret) {
   return crypto.subtle.timingSafeEqual(left, right);
 }
 
+async function equalSecret(leftValue, rightValue) {
+  if (typeof leftValue !== "string" || typeof rightValue !== "string" || !leftValue || !rightValue) return false;
+  const encode = (value) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const [left, right] = await Promise.all([encode(leftValue), encode(rightValue)]);
+  return crypto.subtle.timingSafeEqual(left, right);
+}
+
 const pairingKey = /^[A-Za-z0-9_-]{43}$/;
 const hostScope = "host:connect";
 const hostPrefix = "/mcp/host/";
@@ -163,7 +170,13 @@ async function approve(provider, auth, headers, env) {
     const draw = new Uint32Array(1);
     do { crypto.getRandomValues(draw); } while (draw[0] >= 4_294_000_000);
     const pin = String(draw[0] % 1_000_000).padStart(6, "0");
-    const stored = await relay(env, "/pairing/create", { pin, code, challenge: auth.codeChallenge }, "@pair:" + state);
+    const device = deviceFor(auth);
+    const stored = await relay(
+      env,
+      "/pairing/create",
+      { pin, code, challenge: auth.codeChallenge, device, clientId: auth.clientId },
+      "@pair:" + state,
+    );
     if (!stored.ok) throw new Error("Could not create pairing code.");
     redirect.hash = "pin=" + pin;
     redirect.search = "";
@@ -579,7 +592,8 @@ export class Relay extends DurableObject {
       const record = await request.json();
       return this.ctx.blockConcurrencyWhile(async () => {
         const storage = this.ctx.storage;
-        if (await storage.get("pairing")) return new Response(null, { status: 409 });
+        const existing = await storage.get("pairing");
+        if (existing && Date.now() < existing.expires) return new Response(null, { status: 409 });
         const expires = Date.now() + 300_000;
         await storage.setAlarm(expires);
         await storage.put("pairing", { ...record, expires, attempts: 0 });
@@ -587,20 +601,23 @@ export class Relay extends DurableObject {
       });
     }
     if (pathname === "/pairing/redeem") {
-      const { pin, challenge } = await request.json();
+      const { pin, challenge, device, clientId } = await request.json();
       return this.ctx.blockConcurrencyWhile(async () => {
         const storage = this.ctx.storage;
         const record = await storage.get("pairing");
         if (!record || Date.now() >= record.expires) return json({ error: "expired" }, 410);
         if (record.challenge !== challenge) return json({ error: "invalid_request" }, 403);
+        if (device && record.device && device !== record.device) return json({ error: "invalid_device" }, 403);
+        if (clientId && record.clientId && clientId !== record.clientId) return json({ error: "invalid_client" }, 403);
         if (record.attempts >= 5 || !record.code) return json({ error: "locked" }, 429);
-        if (pin === record.pin) {
-          await storage.put("pairing", { expires: record.expires, attempts: 5, challenge });
-          return json({ code: record.code });
+        if (await equalSecret(pin, record.pin)) {
+          const code = record.code;
+          await storage.delete("pairing");
+          return json({ code });
         }
         const attempts = record.attempts + 1;
         await storage.put("pairing", attempts === 5
-          ? { expires: record.expires, attempts, challenge }
+          ? { expires: record.expires, attempts, challenge, device: record.device, clientId: record.clientId }
           : { ...record, attempts });
         return json({ error: attempts === 5 ? "locked" : "incorrect", remaining: 5 - attempts },
                     attempts === 5 ? 429 : 400);
@@ -871,15 +888,21 @@ export default {
       if (raw.length > 512) return json({ error: "invalid_request" }, 400);
       let body;
       try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
-      const { state, pin, verifier } = body ?? {};
+      const { state, pin, verifier, device, client_id: clientId } = body ?? {};
       if (typeof state !== "string" || !pairingKey.test(state) ||
           typeof pin !== "string" || !/^[0-9]{6}$/.test(pin) ||
           typeof verifier !== "string" || !/^[A-Za-z0-9_-]{64}$/.test(verifier)) {
         return json({ error: "invalid_request" }, 400);
       }
+      if (device !== undefined && (typeof device !== "string" || !devicePattern.test(device))) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      if (clientId !== undefined && (typeof clientId !== "string" || clientId.length > 256)) {
+        return json({ error: "invalid_request" }, 400);
+      }
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
       const challenge = btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-      return relay(env, "/pairing/redeem", { pin, challenge }, "@pair:" + state);
+      return relay(env, "/pairing/redeem", { pin, challenge, device, clientId }, "@pair:" + state);
     }
     if (request.method === "GET" &&
         (url.pathname.startsWith("/pair/") || url.pathname.startsWith("/pair-pin/")) &&
