@@ -234,15 +234,16 @@ class OAuth:
             terminal_message("Local Commander | Headless sign-in",
                              "Open this URL in a browser on another device:", login,
                              "After approval, paste the one-time pairing code here.")
-            headless_user = (os.environ.get("LOCAL_COMMANDER_HEADLESS_USER") or input("Headless username: ")).strip()
-            headless_pass = os.environ.get("LOCAL_COMMANDER_HEADLESS_PASSWORD") or getpass.getpass("Headless password: ")
+            headless_key = os.environ.get("LOCAL_COMMANDER_KEY") or getpass.getpass("LOCAL_COMMANDER_KEY: ")
+            if not headless_key:
+                raise ValueError("LOCAL_COMMANDER_KEY is required for --headless sign-in.")
             while True:
                 pin = getpass.getpass("Six-digit pairing code: ").strip()
                 if not re.fullmatch(r"[0-9]{6}", pin):
                     print("Enter exactly six digits.", file=sys.stderr)
                     continue
                 try:
-                    result = self.post("/pair-pin/redeem", {"state": state, "pin": pin, "verifier": verifier, "device": self.device, "client_id": getattr(self, "client_id", None), "username": headless_user, "password": headless_pass})
+                    result = self.post("/pair-pin/redeem", {"state": state, "pin": pin, "verifier": verifier, "device": self.device, "client_id": getattr(self, "client_id", None), "key": headless_key})
                     return self.exchange_code(redirect, result["code"], verifier)
                 except HTTPError as error:
                     if error.code == 410:

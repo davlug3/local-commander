@@ -999,12 +999,11 @@ export default {
       if (raw.length > 2048) return json({ error: "invalid_request" }, 400);
       let body;
       try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
-      const { state, pin, verifier, device, client_id: clientId, username, password } = body ?? {};
+      const { state, pin, verifier, device, client_id: clientId, key } = body ?? {};
       if (typeof state !== "string" || !pairingKey.test(state) ||
           typeof pin !== "string" || !/^[0-9]{6}$/.test(pin) ||
           typeof verifier !== "string" || !/^[A-Za-z0-9_-]{64}$/.test(verifier) ||
-          typeof username !== "string" || !username.trim() ||
-          typeof password !== "string" || !password) {
+          typeof key !== "string" || !key) {
         return json({ error: "invalid_request" }, 400);
       }
       if (device !== undefined && (typeof device !== "string" || !devicePattern.test(device))) {
@@ -1013,8 +1012,7 @@ export default {
       if (clientId !== undefined && (typeof clientId !== "string" || clientId.length > 256)) {
         return json({ error: "invalid_request" }, 400);
       }
-      const verifyRes = await relay(env, "/headless-users/verify", { username: username.trim(), password, device }, "admin:headless");
-      if (!verifyRes.ok) {
+      if (!env.LOCAL_COMMANDER_KEY || !(await equalSecret(key, env.LOCAL_COMMANDER_KEY))) {
         return json({ error: "headless_unauthorized" }, 403);
       }
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
