@@ -1,11 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { OAuthProvider, authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
 
-import * as saas from "./saas-auth.mjs";
-import { saasAuthorize, webRequest } from "./saas-web.mjs";
 
 const devicePattern = saas.devicePattern;
-const saasEnabled = env => env.SAAS_MODE === "enabled";
 const deviceField = {
   type: "string", pattern: devicePattern.source,
   description: "Paired device name. Omit to use the default device.",
@@ -357,7 +354,6 @@ ${body}
 }
 
 async function authorize(request, env) {
-  if (saasEnabled(env)) return saasAuthorize(request, env, roleFor, deviceFor);
   const url = new URL(request.url);
   const provider = env.OAUTH_PROVIDER;
   let stage = "authorization-request";
@@ -1041,6 +1037,5 @@ export default {
     return oauth.fetch(request, env, ctx);
   },
   async scheduled(_controller, env) {
-    if (saasEnabled(env) && env.SAAS_DB) await saas.cleanup(env.SAAS_DB);
   },
 };

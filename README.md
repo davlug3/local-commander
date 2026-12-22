@@ -5,7 +5,6 @@ commands, check Git status, monitor background jobs, and view authorized image p
 
 ## SaaS preview
 
-See the [SaaS setup and security guide](relay/SAAS.md) for the separate account-based relay, admin setup, and headless password flow. The quick start below applies to the existing single-owner relay.
 
 ## Quick start
 

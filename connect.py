@@ -70,11 +70,10 @@ def open_sign_in_browser(url):
 
 
 class OAuth:
-    def __init__(self, origin, device="default", headless=False, account=None):
+    def __init__(self, origin, device="default", headless=False):
         self.origin = origin
         self.device = device
         self.headless = headless
-        self.account = account
         self._headless_password = None
         self.callback_path = "/callback" if device == "default" else f"/callback/{device}"
         self.resource = origin + "/mcp"
@@ -642,7 +641,6 @@ def main():
     parser.add_argument("--approve-all-session", action="store_true",
                         help="Confirm once locally to approve commands using the host default or session approval until this client exits")
     parser.add_argument("--headless", action="store_true", help="Sign in without a local browser")
-    parser.add_argument("--account", help="Account email for SaaS headless password sign-in")
     parser.add_argument("--image-root", action="append", default=[], help="Explicitly authorize image reads beneath this directory (repeatable)")
     args = parser.parse_args()
     try:
@@ -655,15 +653,13 @@ def main():
         args.device = hostname_device()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.device):
         parser.error("--device must start with a lowercase letter or digit and contain at most 32 letters, digits or hyphens")
-    if args.account and not args.headless:
-        parser.error("--account requires --headless")
     if args.approve_all_session and not args.allow_shell:
         parser.error("--approve-all-session requires --allow-shell")
     url = urlsplit(args.relay.rstrip("/"))
     if url.scheme != "https" or not url.hostname or url.username or url.password or url.path or url.query or url.fragment:
         parser.error("Provide an HTTPS origin with no path.")
     origin = f"https://{url.netloc.lower()}"
-    oauth = OAuth(origin, args.device, args.headless, args.account)
+    oauth = OAuth(origin, args.device, args.headless)
     if args.approve_all_session and not confirm_session_shell(origin):
         sys.exit("Session-wide shell access was not approved.")
     tokens = oauth.sign_in()
