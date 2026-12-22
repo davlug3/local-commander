@@ -1,7 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { OAuthProvider, authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
 
-
 const devicePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const deviceField = {
   type: "string", pattern: devicePattern.source,
@@ -23,7 +22,7 @@ const schema = {
 
 const shellSchema = {
   name: "run_shell_command",
-  description: "Run a Bash command using the paired host’s approval policy. Omit permission unless the user explicitly requests one-time or session approval. Use background mode for installs, builds, or other long-running commands. An explicit one-time request always prompts on the host.",
+  description: "Run a Bash command using the paired host's approval policy. Omit permission unless the user explicitly requests one-time or session approval. Use background mode for installs, builds, or other long-running commands. An explicit one-time request always prompts on the host.",
   inputSchema: {
     type: "object",
     properties: {
@@ -107,7 +106,6 @@ async function equalSecret(leftValue, rightValue) {
 const pairingKey = /^[A-Za-z0-9_-]{43}$/;
 const hostScope = "host:connect";
 const hostPrefix = "/mcp/host/";
-
 
 function roleFor(auth, origin) {
   const redirect = new URL(auth.redirectUri);
@@ -445,7 +443,7 @@ async function authorize(request, env) {
   }
 }
 
-async function hostRequest(request, env, path, device, tenant = null) {
+async function hostRequest(request, env, path, device) {
   if (path === hostPrefix + "poll") {
     if (request.headers.get("X-Local-Commander-Heartbeat") === "1") {
       await relay(env, "/heartbeat", { device }, "@dashboard");
@@ -465,27 +463,17 @@ const oauthOptions = {
     async fetch(request, env, ctx) {
       const path = new URL(request.url).pathname;
       if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
-      const tenantMode = saasEnabled(env);
-      let account = null;
-      if (tenantMode) {
-        account = await saas.accountForGrant(env.SAAS_DB, ctx.props?.tenant, ctx.props?.epoch);
-        if (!account) return new Response(null, { status: 403 });
-      } else if (ctx.props?.owner !== true) return new Response(null, { status: 403 });
+      if (ctx.props?.owner !== true) return new Response(null, { status: 403 });
       if (path.startsWith(hostPrefix)) {
         if (ctx.props.role !== "host") return new Response(null, { status: 403 });
-        if (tenantMode) {
-          const device = await saas.activeDevice(env.SAAS_DB, account, ctx.props.device);
-          if (!device || device.id !== ctx.props.deviceId) return new Response(null, { status: 403 });
-          return hostRequest(request, env, path, device.name, { account, deviceId: device.id });
-        }
         return hostRequest(request, env, path, ctx.props.device ?? "default");
       }
       if (path === "/mcp/dashboard") {
-        if (tenantMode || ctx.props.role !== "dashboard") return new Response(null, { status: 403 });
+        if (ctx.props.role !== "dashboard") return new Response(null, { status: 403 });
         return relay(env, "/devices", {}, "@dashboard");
       }
       if (path !== "/mcp") return new Response(null, { status: 404 });
-      if (tenantMode ? ctx.props.role !== "mcp" : ["host", "dashboard"].includes(ctx.props.role)) {
+      if (["host", "dashboard"].includes(ctx.props.role)) {
         return new Response(null, { status: 403 });
       }
       const raw = await request.text();
@@ -512,8 +500,7 @@ const oauthOptions = {
       const args = params?.arguments ?? {};
       if (params?.name === listDevicesSchema.name && typeof args === "object" &&
           !Array.isArray(args) && Object.keys(args).length === 0) {
-        const devices = tenantMode ? await saas.listActiveDevices(env.SAAS_DB, account) :
-          (await (await relay(env, "/devices", {}, "@dashboard")).json()).devices;
+        const devices = (await (await relay(env, "/devices", {}, "@dashboard")).json()).devices;
         const now = Date.now();
         const rows = devices.map(({ name, lastSeen }) =>
           name + " · " + (lastSeen && now - lastSeen < 90_000 ? "Online" : "Offline") +
@@ -543,12 +530,6 @@ const oauthOptions = {
       } else {
         return rpc(id, null, -32602, "Invalid tool or arguments");
       }
-      let tenant = null;
-      if (tenantMode) {
-        const registered = await saas.activeDevice(env.SAAS_DB, account, device);
-        if (!registered) return rpc(id, failure("No active device with that name in your account."));
-        tenant = { account, deviceId: registered.id };
-      }
       const response = await relay(env, "/call", job, device);
       return rpc(id, await response.json());
     },
@@ -568,9 +549,8 @@ function rpc(id, result, code, message) {
   return json({ jsonrpc: "2.0", id, ...(code ? { error: { code, message } } : { result }) });
 }
 
-function relay(env, path, data, device, tenant = null) {
-  const lane = tenant ? "tenant:" + tenant.account.id + ":device:" + tenant.deviceId :
-    device === "default" ? "single-host" : "device:" + device;
+function relay(env, path, data, device) {
+  const lane = device === "default" ? "single-host" : "device:" + device;
   const stub = env.RELAY.get(env.RELAY.idFromName(lane));
   return stub.fetch("https://relay.internal" + path, { method: "POST", body: JSON.stringify(data) });
 }
