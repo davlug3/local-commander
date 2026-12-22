@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { OAuthProvider, authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
 
 
-const devicePattern = saas.devicePattern;
+const devicePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const deviceField = {
   type: "string", pattern: devicePattern.source,
   description: "Paired device name. Omit to use the default device.",
@@ -448,15 +448,14 @@ async function authorize(request, env) {
 async function hostRequest(request, env, path, device, tenant = null) {
   if (path === hostPrefix + "poll") {
     if (request.headers.get("X-Local-Commander-Heartbeat") === "1") {
-      if (tenant) await saas.touchDevice(env.SAAS_DB, tenant.account, tenant.deviceId);
-      else await relay(env, "/heartbeat", { device }, "@dashboard");
+      await relay(env, "/heartbeat", { device }, "@dashboard");
     }
-    return relay(env, "/poll", {}, device, tenant);
+    return relay(env, "/poll", {}, device);
   }
   if (path !== hostPrefix + "result") return new Response(null, { status: 404 });
   const raw = await request.text();
   if (raw.length > 620_000) return new Response(null, { status: 413 });
-  try { return await relay(env, "/result", JSON.parse(raw), device, tenant); }
+  try { return await relay(env, "/result", JSON.parse(raw), device); }
   catch { return new Response(null, { status: 400 }); }
 }
 
@@ -550,7 +549,7 @@ const oauthOptions = {
         if (!registered) return rpc(id, failure("No active device with that name in your account."));
         tenant = { account, deviceId: registered.id };
       }
-      const response = await relay(env, "/call", job, device, tenant);
+      const response = await relay(env, "/call", job, device);
       return rpc(id, await response.json());
     },
   },
@@ -927,26 +926,11 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.RELAY_ORIGIN) return new Response(null, { status: 404 });
-    if (saasEnabled(env)) {
-      if (!env.SAAS_DB) return new Response("The account database is unavailable.", { status: 503 });
-      const response = await webRequest(request, env);
-      if (response) return response;
-      if (url.pathname.startsWith("/pair/") || url.pathname.startsWith("/pair-pin/")) {
-        return new Response(null, { status: 404 });
-      }
-      const token = saas.headlessToken(request);
-      if (token && url.pathname.startsWith(hostPrefix)) {
-        if (request.method !== "POST") return new Response(null, { status: 405 });
-        const session = await saas.accountForHost(env.SAAS_DB, token);
-        if (!session) return new Response(null, { status: 401 });
-        return hostRequest(request, env, url.pathname, session.name, { account: session, deviceId: session.device_id });
-      }
-    }
-    if (!saasEnabled(env) && (request.method === "GET" || request.method === "HEAD") && url.pathname === "/") {
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/") {
       const response = await readmeHome();
       return request.method === "HEAD" ? new Response(null, response) : response;
     }
-    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/install" && !saasEnabled(env)) {
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/install") {
       return Response.redirect(installerURL, 302);
     }
     if (request.method === "GET" && url.pathname === "/dashboard") return remoteDashboard();
