@@ -154,10 +154,15 @@ async function approve(provider, auth, headers, env) {
   const role = roleFor(auth, origin);
   const { redirectTo } = await provider.completeAuthorization({
     request: auth,
-    userId: "owner",
+    userId: "davlug3",
     metadata: {},
     scope: auth.scope,
-    props: { owner: true, role, ...(role === "host" ? { device: deviceFor(auth) } : {}) },
+    props: {
+      owner: true,
+      admin: true,
+      role,
+      ...(role === "host" ? { device: deviceFor(auth) } : {}),
+    },
   });
   const redirect = new URL(redirectTo);
   if (role === "host" && redirect.origin === origin && redirect.pathname.startsWith("/pair-pin/")) {
@@ -628,6 +633,72 @@ export class Relay extends DurableObject {
       await this.ctx.storage.put("device:" + device, Date.now());
       return new Response(null, { status: 204 });
     }
+    if (pathname === "/headless-users/list") {
+      const entries = await this.ctx.storage.list({ prefix: "hluser:" });
+      const users = [];
+      for (const [key, val] of entries) {
+        if (!val) continue;
+        users.push({
+          username: key.slice(7),
+          allowedDevices: val.allowedDevices ?? [],
+          revoked: Boolean(val.revoked),
+          expiresAt: val.expiresAt ?? null,
+          createdAt: val.createdAt ?? null,
+          createdBy: val.createdBy ?? "davlug3",
+          lastUsedAt: val.lastUsedAt ?? null,
+        });
+      }
+      return json({ users });
+    }
+    if (pathname === "/headless-users/grant") {
+      const { username, passwordHash, salt, iterations, allowedDevices, expiresAt, createdBy } = await request.json();
+      await this.ctx.storage.put("hluser:" + username, {
+        passwordHash,
+        salt,
+        iterations,
+        allowedDevices,
+        expiresAt: expiresAt ?? null,
+        revoked: false,
+        createdAt: Date.now(),
+        createdBy: createdBy ?? "davlug3",
+        lastUsedAt: null,
+      });
+      return json({ ok: true, username });
+    }
+    if (pathname === "/headless-users/revoke") {
+      const { username } = await request.json();
+      const existing = await this.ctx.storage.get("hluser:" + username);
+      if (!existing) return json({ error: "not_found" }, 404);
+      await this.ctx.storage.put("hluser:" + username, { ...existing, revoked: true });
+      return json({ ok: true, username, revoked: true });
+    }
+    if (pathname === "/headless-users/verify") {
+      const { username, password, device } = await request.json();
+      const user = await this.ctx.storage.get("hluser:" + username);
+      if (!user || user.revoked) return json({ ok: false, error: "unauthorized" }, 403);
+      if (user.expiresAt && Date.now() >= user.expiresAt) return json({ ok: false, error: "expired" }, 403);
+      const allowed = Array.isArray(user.allowedDevices) ? user.allowedDevices : [];
+      if (device && !allowed.includes("*") && !allowed.includes(device)) {
+        return json({ ok: false, error: "device_not_allowed" }, 403);
+      }
+      const keyMaterial = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"],
+      );
+      const derived = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", hash: "SHA-256", salt: Uint8Array.from(atob(user.salt), c => c.charCodeAt(0)), iterations: user.iterations || 100_000 },
+        keyMaterial,
+        256,
+      );
+      const candidateHex = Array.from(new Uint8Array(derived), b => b.toString(16).padStart(2, "0")).join("");
+      const ok = await equalSecret(candidateHex, user.passwordHash);
+      if (!ok) return json({ ok: false, error: "unauthorized" }, 403);
+      await this.ctx.storage.put("hluser:" + username, { ...user, lastUsedAt: Date.now() });
+      return json({ ok: true, username, allowedDevices: allowed });
+    }
     if (pathname === "/devices") {
       const devices = await this.ctx.storage.list({ prefix: "device:", limit: 128 });
       return json({ devices: Array.from(devices, ([key, lastSeen]) => ({ name: key.slice(7), lastSeen })) });
@@ -883,15 +954,61 @@ export default {
       return Response.redirect(installerURL, 302);
     }
     if (request.method === "GET" && url.pathname === "/dashboard") return remoteDashboard();
+    if (url.pathname.startsWith("/admin/headless-users")) {
+      const authHeader = request.headers.get("Authorization") ?? "";
+      const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!bearer) return json({ error: "unauthorized" }, 401);
+      const tokenInfo = await oauth.verifyToken?.(bearer).catch(() => null);
+      const isOwner = Boolean(tokenInfo?.props?.owner && tokenInfo?.props?.admin);
+      if (!isOwner) return json({ error: "forbidden" }, 403);
+      if (request.method === "GET" && url.pathname === "/admin/headless-users") {
+        const res = await relay(env, "/headless-users/list", {}, "admin:headless");
+        return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      }
+      if (request.method === "POST" && url.pathname === "/admin/headless-users") {
+        const raw = await request.text();
+        if (raw.length > 2048) return json({ error: "invalid_request" }, 400);
+        let body;
+        try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
+        const username = String(body?.username ?? "").trim();
+        const password = String(body?.password ?? "");
+        const allowedDevices = Array.isArray(body?.allowed_devices) ? body.allowed_devices.map(String) : ["*"];
+        const ttlHours = Number(body?.ttl_hours ?? 0);
+        if (!/^[a-z0-9][a-z0-9._-]{1,31}$/.test(username) || password.length < 16) {
+          return json({ error: "invalid_username_or_password" }, 400);
+        }
+        const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+        const salt = btoa(String.fromCharCode(...saltBytes));
+        const iterations = 100_000;
+        const keyMaterial = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+        const derived = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: saltBytes, iterations }, keyMaterial, 256);
+        const passwordHash = Array.from(new Uint8Array(derived), b => b.toString(16).padStart(2, "0")).join("");
+        const expiresAt = ttlHours > 0 ? Date.now() + ttlHours * 3600_000 : null;
+        const res = await relay(env, "/headless-users/grant", {
+          username, passwordHash, salt, iterations, allowedDevices, expiresAt, createdBy: "davlug3"
+        }, "admin:headless");
+        return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      }
+      if (request.method === "POST" && url.pathname === "/admin/headless-users/revoke") {
+        const body = await request.json().catch(() => ({}));
+        const username = String(body?.username ?? "").trim();
+        if (!username) return json({ error: "invalid_request" }, 400);
+        const res = await relay(env, "/headless-users/revoke", { username }, "admin:headless");
+        return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      }
+      return json({ error: "not_found" }, 404);
+    }
     if (request.method === "POST" && url.pathname === "/pair-pin/redeem") {
       const raw = await request.text();
-      if (raw.length > 512) return json({ error: "invalid_request" }, 400);
+      if (raw.length > 2048) return json({ error: "invalid_request" }, 400);
       let body;
       try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
-      const { state, pin, verifier, device, client_id: clientId } = body ?? {};
+      const { state, pin, verifier, device, client_id: clientId, username, password } = body ?? {};
       if (typeof state !== "string" || !pairingKey.test(state) ||
           typeof pin !== "string" || !/^[0-9]{6}$/.test(pin) ||
-          typeof verifier !== "string" || !/^[A-Za-z0-9_-]{64}$/.test(verifier)) {
+          typeof verifier !== "string" || !/^[A-Za-z0-9_-]{64}$/.test(verifier) ||
+          typeof username !== "string" || !username.trim() ||
+          typeof password !== "string" || !password) {
         return json({ error: "invalid_request" }, 400);
       }
       if (device !== undefined && (typeof device !== "string" || !devicePattern.test(device))) {
@@ -899,6 +1016,10 @@ export default {
       }
       if (clientId !== undefined && (typeof clientId !== "string" || clientId.length > 256)) {
         return json({ error: "invalid_request" }, 400);
+      }
+      const verifyRes = await relay(env, "/headless-users/verify", { username: username.trim(), password, device }, "admin:headless");
+      if (!verifyRes.ok) {
+        return json({ error: "headless_unauthorized" }, 403);
       }
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
       const challenge = btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
