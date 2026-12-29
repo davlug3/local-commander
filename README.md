@@ -30,7 +30,9 @@ the project directory you want it to use as its workspace.
    **Generate token**. Once signed in, the dashboard shows your GitHub handle
    (`@username`), display name, and numeric GitHub ID, and gives you **Copy
    token** and a **Copy one-line command** button with the full install + token +
-   launch command filled in.
+   launch command filled in. `/admin` keeps you signed in across page reloads
+   and restarts (refresh-token session lasting 30 days, rotating on use); click
+   **Sign out** to revoke it.
 
 2. **Run one single-line command** on the machine you want ChatGPT to control
    (start it from the project directory you want as the workspace). Either copy

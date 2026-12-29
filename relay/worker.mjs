@@ -632,21 +632,75 @@ function adminDashboard() {
 </section></main>
 <script nonce="${nonce}">
 const stateLine=document.querySelector("#state"), signIn=document.querySelector("#sign-in"), controls=document.querySelector("#controls");
-const callback=location.origin+location.pathname, resource=location.origin+"/mcp";
-let accessToken="";
+const callback=location.origin+location.pathname, resource=location.origin+"/mcp", storageKey="lc-admin-session-v1";
+let accessToken="", refreshInFlight=null;
 const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,"0")).join("");
-async function post(path,body,headers={}){const response=await fetch(path,{method:"POST",body,headers,cache:"no-store"});if(!response.ok)throw new Error("Request failed");return response.json();}
-async function api(path,method="GET",body){const response=await fetch(path,{method,headers:{Authorization:"Bearer "+accessToken,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!response.ok)throw new Error("Admin request failed");return response.json();}
-signIn.onclick=async()=>{signIn.disabled=true;try{const registration=await post("/register",JSON.stringify({client_name:"Local Commander admin",redirect_uris:[callback],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"]}),{"Content-Type":"application/json"});const verifier=random(),state=random();const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier));const challenge=btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");sessionStorage.setItem("lc-admin-oauth",JSON.stringify({client_id:registration.client_id,verifier,state}));location.assign("/authorize?"+new URLSearchParams({client_id:registration.client_id,redirect_uri:callback,resource,response_type:"code",scope:"dashboard:read",state,code_challenge:challenge,code_challenge_method:"S256"}));}catch{stateLine.textContent="Could not start sign-in. Try again.";signIn.disabled=false;}};
+function readStoredSession(){try{const s=JSON.parse(localStorage.getItem(storageKey)||"null");return s&&typeof s.client_id==="string"&&s.client_id&&typeof s.refresh_token==="string"&&s.refresh_token?s:null;}catch{return null;}}
+function clearStoredSession(){try{localStorage.removeItem(storageKey);}catch{}}
+function adoptToken(token,clientId){const prev=readStoredSession()||{};const session={client_id:clientId||prev.client_id||"",access_token:token.access_token,refresh_token:token.refresh_token||prev.refresh_token||"",expires_at:Date.now()+(Number(token.expires_in)||3600)*1000};accessToken=session.access_token;try{localStorage.setItem(storageKey,JSON.stringify(session));}catch{}}
+async function tokenRequest(params){try{const response=await fetch("/token",{method:"POST",body:new URLSearchParams(params),cache:"no-store"});const data=await response.json().catch(()=>({}));return {ok:response.ok,status:response.status,data};}catch{return {ok:false,status:0,data:{}};}}
+async function refreshAccessToken(){
+  if(refreshInFlight)return refreshInFlight;
+  refreshInFlight=(async()=>{
+    const session=readStoredSession();
+    if(!session)return false;
+    const result=await tokenRequest({grant_type:"refresh_token",client_id:session.client_id,refresh_token:session.refresh_token,resource,scope:"dashboard:read"});
+    if(!result.ok){if(result.status===400||result.status===401)clearStoredSession();return false;}
+    if(typeof result.data.access_token!=="string"||!result.data.access_token||typeof result.data.refresh_token!=="string"||!result.data.refresh_token)return false;
+    adoptToken(result.data,session.client_id);
+    return true;
+  })().finally(()=>{refreshInFlight=null;});
+  return refreshInFlight;
+}
+async function post(path,body,headers={}){const response=await fetch(path,{method:"POST",body,headers,cache:"no-store"});if(!response.ok){const e=new Error("Request failed");e.status=response.status;throw e;}return response.json();}
+async function api(path,method="GET",body,retried=false){const response=await fetch(path,{method,headers:{Authorization:"Bearer "+accessToken,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,cache:"no-store"});if(response.status===401&&!retried&&await refreshAccessToken())return api(path,method,body,true);if(!response.ok){const e=new Error("Admin request failed");e.status=response.status;throw e;}return response.json();}
+signIn.onclick=async()=>{signIn.disabled=true;try{const registration=await post("/register",JSON.stringify({client_name:"Local Commander admin",redirect_uris:[callback],token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"]}),{"Content-Type":"application/json"});const verifier=random(),state=random();const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier));const challenge=btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");sessionStorage.setItem("lc-admin-oauth",JSON.stringify({client_id:registration.client_id,verifier,state}));location.assign("/authorize?"+new URLSearchParams({client_id:registration.client_id,redirect_uri:callback,resource,response_type:"code",scope:"dashboard:read",state,code_challenge:challenge,code_challenge_method:"S256"}));}catch{stateLine.textContent="Could not start sign-in. Try again.";signIn.disabled=false;}};
 async function loadDevices(){const data=await api("/admin/devices");const list=document.querySelector("#devices");list.replaceChildren();for(const device of data.devices){const item=document.createElement("li"),row=document.createElement("div"),label=document.createElement("span");row.className="device";label.textContent=device.name+" · "+(device.active?"Active":"Revoked")+(device.enrolledAt?" · Enrolled "+new Date(device.enrolledAt).toLocaleString():"");row.append(label);if(device.active){const revoke=document.createElement("button");revoke.type="button";revoke.textContent="Revoke";revoke.onclick=async()=>{revoke.disabled=true;try{await api("/admin/devices/revoke","POST",{device:device.name});await loadDevices();}catch{stateLine.textContent="Could not revoke device.";revoke.disabled=false;}};row.append(revoke);}item.append(row);list.append(item);}if(!data.devices.length){const item=document.createElement("li");item.textContent="No managed devices yet.";list.append(item);}}
 document.querySelector("#enroll").onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const data=await api("/admin/enrollments","POST",{device:document.querySelector("#device").value});document.querySelector("#token").value=data.token;document.querySelector("#token-device").textContent=data.device;document.querySelector("#token-device-name").textContent=data.device;document.querySelector("#one-liner").value='curl -fsSL '+location.origin+'/install | bash && LOCAL_COMMANDER_KEY="'+data.token+'" python3 "$HOME/.local/share/local-commander/connect.py" --headless --device '+data.device+' '+location.origin;document.querySelector("#token-panel").hidden=false;document.querySelector("#expiry").textContent="Expires "+new Date(data.expiresAt).toLocaleTimeString();stateLine.textContent="Enrollment token created for device "+data.device+". Copy the token or the one-line setup command.";await loadDevices();}catch{stateLine.textContent="Could not create enrollment token. Check the device name and sign-in.";}finally{button.disabled=false;}};
 async function copyField(selector,label){const field=document.querySelector(selector);try{await navigator.clipboard.writeText(field.value);stateLine.textContent=label+" copied.";}catch{field.focus();field.select();stateLine.textContent=label+" selected. Press Ctrl/Cmd-C to copy.";}}
 document.querySelector("#copy").onclick=()=>copyField("#token","Token");
 document.querySelector("#copy-cmd").onclick=()=>copyField("#one-liner","One-line setup command");
 function renderIdentity(me){const box=document.querySelector("#identity");box.replaceChildren();const tag=document.createElement("span");tag.className="muted";tag.textContent="GitHub:";box.append(tag);if(me.login){const handle=document.createElement("strong");handle.textContent="@"+me.login;box.append(handle);}if(me.name){const full=document.createElement("span");full.textContent=me.name;box.append(full);}const id=document.createElement("span");id.className="muted";id.textContent="ID "+me.id;box.append(id);if(!me.login){const note=document.createElement("span");note.className="muted";note.textContent="· sign in again to show username";box.append(note);}box.hidden=false;}
-document.querySelector("#sign-out").onclick=()=>{accessToken="";controls.hidden=true;const box=document.querySelector("#identity");box.hidden=true;box.replaceChildren();document.querySelector("#token").value="";document.querySelector("#one-liner").value="";document.querySelector("#token-panel").hidden=true;document.querySelector("#devices").replaceChildren();signIn.hidden=false;signIn.disabled=false;stateLine.textContent="Signed out locally. Sign in again to manage devices.";};
-async function finish(){const params=new URLSearchParams(location.search);if(!params.has("code")&&!params.has("error"))return;history.replaceState(null,"",location.pathname);const pending=JSON.parse(sessionStorage.getItem("lc-admin-oauth")||"null");sessionStorage.removeItem("lc-admin-oauth");try{if(!pending||params.get("state")!==pending.state||params.get("iss")!==location.origin||!params.has("code"))throw new Error();const token=await post("/token",new URLSearchParams({grant_type:"authorization_code",client_id:pending.client_id,code_verifier:pending.verifier,code:params.get("code"),redirect_uri:callback,resource}));accessToken=token.access_token;signIn.hidden=true;controls.hidden=false;stateLine.textContent="Authenticated as relay administrator.";try{const me=await api("/admin/me");renderIdentity(me);stateLine.textContent=me.login?"Signed in with GitHub as @"+me.login+".":"Authenticated with GitHub ID "+me.id+".";}catch{}await loadDevices();}catch{stateLine.textContent="Sign-in did not complete or this account is not an administrator.";}}
-finish();
+function showSignedOut(message){accessToken="";controls.hidden=true;signIn.hidden=false;signIn.disabled=false;const box=document.querySelector("#identity");box.hidden=true;box.replaceChildren();document.querySelector("#token").value="";document.querySelector("#one-liner").value="";document.querySelector("#token-panel").hidden=true;document.querySelector("#devices").replaceChildren();stateLine.textContent=message;}
+async function enterAdmin(){const me=await api("/admin/me");signIn.hidden=true;controls.hidden=false;renderIdentity(me);stateLine.textContent=me.login?"Signed in with GitHub as @"+me.login+".":"Authenticated with GitHub ID "+me.id+".";try{await loadDevices();}catch{stateLine.textContent="Signed in as "+(me.login?"@"+me.login:"GitHub ID "+me.id)+", but could not load managed devices yet.";}}
+function signOut(revoke,message){const session=readStoredSession();clearStoredSession();showSignedOut(message||"Signed out. Sign in again to manage devices.");if(revoke!==false&&session){fetch("/token",{method:"POST",body:new URLSearchParams({token:session.refresh_token,token_type_hint:"refresh_token",client_id:session.client_id}),cache:"no-store"}).catch(()=>{});}}
+document.querySelector("#sign-out").onclick=()=>signOut(true,"Signed out. Sign in again to manage devices.");
+async function init(){
+  const params=new URLSearchParams(location.search);
+  if(params.has("code")||params.has("error")){
+    history.replaceState(null,"",location.pathname);
+    const pending=JSON.parse(sessionStorage.getItem("lc-admin-oauth")||"null");
+    sessionStorage.removeItem("lc-admin-oauth");
+    try{
+      if(!pending||params.get("state")!==pending.state||params.get("iss")!==location.origin||!params.has("code"))throw new Error();
+      const result=await tokenRequest({grant_type:"authorization_code",client_id:pending.client_id,code_verifier:pending.verifier,code:params.get("code"),redirect_uri:callback,resource});
+      if(!result.ok||typeof result.data.access_token!=="string"||!result.data.access_token||typeof result.data.refresh_token!=="string"||!result.data.refresh_token)throw new Error();
+      adoptToken(result.data,pending.client_id);
+      await enterAdmin();
+    }catch(error){
+      signOut(false,error&&error.status===403?"This GitHub account is not an allowlisted administrator.":"Sign-in did not complete or this account is not an administrator.");
+    }
+    return;
+  }
+  const session=readStoredSession();
+  if(!session){showSignedOut("Sign in with an allowlisted GitHub account to manage headless devices.");return;}
+  showSignedOut("Restoring GitHub sign-in...");
+  signIn.hidden=true;
+  let lastStatus=0;
+  if(session.access_token&&session.expires_at>Date.now()+30000){
+    accessToken=session.access_token;
+    try{await enterAdmin();return;}catch(error){lastStatus=error&&error.status||0;if(lastStatus===403){clearStoredSession();signOut(false,"This GitHub account is not an allowlisted administrator.");return;}}
+  }
+  if(await refreshAccessToken()){
+    try{await enterAdmin();return;}catch(error){lastStatus=error&&error.status||0;if(lastStatus===401||lastStatus===403)clearStoredSession();}
+  }
+  if(!readStoredSession()){
+    signOut(false,lastStatus===403?"This GitHub account is not an allowlisted administrator.":"Saved GitHub session expired. Sign in again.");
+  }else{
+    showSignedOut("Could not restore sign-in automatically. Click Sign in to continue.");
+  }
+}
+init();
 </script></html>`, { headers: {
     "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'nonce-" + nonce +
