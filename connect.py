@@ -12,14 +12,11 @@ import os
 import re
 import signal
 import socket
-import stat
-import warnings
 import shutil
 import subprocess
 import tempfile
 from threading import RLock, Thread
 from uuid import uuid4
-import select
 import secrets
 import sys
 import time
@@ -70,14 +67,17 @@ def open_sign_in_browser(url):
 
 
 class OAuth:
-    def __init__(self, origin, device="default", headless=False):
+    def __init__(self, origin, device="default", headless=False, force_reauth=False):
         self.origin = origin
         self.device = device
         self.headless = headless
-        self._headless_password = None
+        self.force_reauth = force_reauth
         self.callback_path = "/callback" if device == "default" else f"/callback/{device}"
         self.resource = origin + "/mcp"
         self.opener = build_opener(NoRedirects())
+        configured_data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
+        data_home = configured_data_home if str(configured_data_home) and configured_data_home.is_absolute() else Path.home() / ".local" / "share"
+        self.token_path = data_home / "local-commander" / "auth" / (device + ".json")
 
     def post(self, path, data, access_token=None, form=False, heartbeat=False):
         headers = {"User-Agent": "LocalCommander/0.3", "Accept": "application/json"}
@@ -95,40 +95,77 @@ class OAuth:
         with self.opener.open(request, timeout=10) as response:
             return None if response.status == 204 else json.loads(response.read(65_536))
 
+    def load_tokens(self):
+        try:
+            tokens = json.loads(self.token_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(tokens, dict) or not isinstance(tokens.get("client_id"), str) or not isinstance(tokens.get("refresh_token"), str):
+            return None
+        self.client_id = tokens["client_id"]
+        return tokens
+
+    def save_tokens(self, tokens):
+        refresh_token = tokens.get("refresh_token")
+        if not isinstance(refresh_token, str) or not refresh_token:
+            return
+        self.token_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(self.token_path.parent, 0o700)
+        except OSError:
+            pass
+        payload = json.dumps({"client_id": self.client_id, "refresh_token": refresh_token})
+        descriptor = os.open(self.token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+        try:
+            os.chmod(self.token_path, 0o600)
+        except OSError:
+            pass
+
+    def clear_tokens(self):
+        try:
+            self.token_path.unlink()
+        except FileNotFoundError:
+            pass
+
     def sign_in(self):
-        if self.headless and self.account:
-            return self.sign_in_with_headless_password()
+        if self.headless and self.force_reauth:
+            self.clear_tokens()
+        if self.headless and not self.force_reauth:
+            cached = self.load_tokens()
+            if cached:
+                try:
+                    return self.refresh(cached)
+                except HTTPError as error:
+                    if error.code not in (400, 401, 403):
+                        raise
+                    self.clear_tokens()
         state = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
         if self.headless:
-            redirect = f"{self.origin}/pair-pin/{self.device}"
+            enrollment_token = os.environ.get("HEADLESS_ENROLLMENT_TOKEN")
+            if not enrollment_token or not 32 <= len(enrollment_token) <= 128:
+                raise ValueError("Set HEADLESS_ENROLLMENT_TOKEN from a token generated in the relay admin page.")
+            redirect = f"{self.origin}/headless/{self.device}"
             login = self.prepare_sign_in(redirect, state, challenge)
-            terminal_message("Local Commander | Headless sign-in",
-                             "Open this URL in a browser on another device:", login,
-                             "After approval, paste the one-time pairing code here.")
-            headless_key = os.environ.get("LOCAL_COMMANDER_KEY") or getpass.getpass("LOCAL_COMMANDER_KEY: ")
-            if not headless_key:
-                raise ValueError("LOCAL_COMMANDER_KEY is required for --headless sign-in.")
-            while True:
-                pin = getpass.getpass("Six-digit pairing code: ").strip()
-                if not re.fullmatch(r"[0-9]{6}", pin):
-                    print("Enter exactly six digits.", file=sys.stderr)
-                    continue
-                try:
-                    result = self.post("/pair-pin/redeem", {"state": state, "pin": pin, "verifier": verifier, "device": self.device, "client_id": getattr(self, "client_id", None), "key": headless_key})
-                    return self.exchange_code(redirect, result["code"], verifier)
-                except HTTPError as error:
-                    if error.code == 410:
-                        raise ValueError("Pairing expired. Restart to get a new code.") from None
-                    if error.code == 429:
-                        raise ValueError("Pairing locked after five attempts. Restart to get a new code.") from None
-                    if error.code != 400:
-                        raise
-                    details = json.loads(error.read(1024))
-                    if details.get("error") != "incorrect":
-                        raise
-                    print(f"Incorrect pairing code. Attempts left: {details['remaining']}.", file=sys.stderr)
+            result = self.post("/headless/authorize", {
+                "client_id": self.client_id,
+                "redirect_uri": redirect,
+                "resource": self.resource,
+                "response_type": "code",
+                "scope": "host:connect",
+                "state": state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "enrollment_token": enrollment_token,
+            })
+            if result.get("state") != state or not result.get("code"):
+                raise ValueError("Headless authorization returned an invalid response.")
+            tokens = self.exchange_code(redirect, result["code"], verifier)
+            self.save_tokens(tokens)
+            return tokens
         callback = {}
         callback_path = self.callback_path
 
@@ -163,39 +200,6 @@ class OAuth:
             raise ValueError("Sign-in was denied, timed out, or returned an invalid issuer.")
         return self.exchange_code(redirect, callback["code"][0], verifier)
 
-    def sign_in_with_headless_password(self):
-        if self._headless_password is None:
-            secret_file = os.environ.get("LC_HEADLESS_PASSWORD_FILE")
-            if secret_file:
-                if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "getuid"):
-                    raise ValueError("Password files require a POSIX host; use the hidden prompt instead.")
-                fd = os.open(secret_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, encoding="utf-8", newline="") as secret:
-                    details = os.fstat(secret.fileno())
-                    if (not stat.S_ISREG(details.st_mode) or details.st_mode & 0o077
-                            or details.st_uid != os.getuid()):
-                        raise ValueError("Use a regular password file owned by you with no group or other access.")
-                    password = secret.read(1025).removesuffix("\n").removesuffix("\r")
-            else:
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("error", getpass.GetPassWarning)
-                        password = getpass.getpass("Headless password: ")
-                except (getpass.GetPassWarning, EOFError):
-                    raise ValueError("Use a terminal or configure LC_HEADLESS_PASSWORD_FILE.") from None
-            if not 15 <= len(password) <= 256:
-                raise ValueError("The headless password must have 15 to 256 characters.")
-            self._headless_password = password
-        try:
-            return self.post("/api/host/session", {
-                "account": self.account, "password": self._headless_password, "device": self.device,
-            })
-        except HTTPError as error:
-            self._headless_password = None
-            if error.code in (400, 403, 404, 429):
-                raise ValueError("Headless sign-in denied. Check the account email, device, password and dashboard settings, then try again later.") from None
-            raise
-
     def prepare_sign_in(self, redirect, state, challenge):
         registration = self.post("/register", {
             "client_name": "Local Commander host",
@@ -220,11 +224,15 @@ class OAuth:
 
     def refresh(self, tokens):
         if not tokens.get("refresh_token"):
-            return self.sign_in()
-        return self.post("/token", {
+            raise ValueError("No refresh token is available; enroll this device again.")
+        refreshed = self.post("/token", {
             "grant_type": "refresh_token", "client_id": self.client_id,
             "refresh_token": tokens["refresh_token"], "resource": self.resource,
         }, form=True)
+        refreshed.setdefault("refresh_token", tokens["refresh_token"])
+        if self.headless:
+            self.save_tokens(refreshed)
+        return refreshed
 
 
 def tool_result(text, failed=False):
@@ -557,15 +565,13 @@ def read_image(job, roots):
         return tool_result("Could not read or decode the requested image.", True)
 
 
-def run_job(job, allow_shell, poll_started, session_approvals, approve_all=False, jobs=None, image_roots=()):
+def run_job(job, jobs=None, image_roots=()):
     tool = job.get("tool")
     if tool == "read_image":
         return read_image(job, image_roots)
     if tool == "get_shell_job_status":
         return jobs.status(job.get("job_id"))
     if tool == "run_shell_command":
-        if not allow_shell:
-            return tool_result("Restart the host client with --allow-shell to approve shell commands.", True)
         command = job.get("command")
         if not isinstance(command, str) or not command.strip() or len(command) > 65536 or "\0" in command:
             return tool_result("Invalid shell command.", True)
@@ -573,40 +579,13 @@ def run_job(job, allow_shell, poll_started, session_approvals, approve_all=False
         if mode not in ("foreground", "background"):
             return tool_result("Invalid shell execution mode.", True)
         execute = jobs.start if mode == "background" else run_command
-        permission = job.get("permission", "session" if approve_all else "once")
-        if permission not in ("once", "session"):
-            return tool_result("Invalid permission level.", True)
-        remaining = job.get("remainingMs", 0)
-        if not isinstance(remaining, int):
-            return tool_result("Invalid approval deadline.", True)
-        deadline = poll_started + remaining / 1000 - 20
-        wait = min(40, deadline - time.monotonic())
-        if wait <= 0:
-            return tool_result("Command approval expired.", True)
         bash = shutil.which("bash")
         if not bash:
             return tool_result("Bash was not found on the host PATH.", True)
         argv = [bash, "--noprofile", "--norc", "-c", command]
-        if permission == "session" and (approve_all or command in session_approvals):
-            terminal_message("Running approved shell command",
-                             f"Mode: {mode}", f"Workspace: {json.dumps(str(WORKSPACE))}",
-                             f"Command: {json.dumps(command)}", color="32")
-            return execute(argv)
-        approval = "yes " + secrets.token_hex(3)
-        scope = "once" if permission == "once" else "this exact command for the current session"
-        try:
-            with open("/dev/tty", encoding="utf-8") as terminal:
-                terminal_message("Shell approval required", f"Mode: {mode}",
-                                 f"Workspace: {json.dumps(str(WORKSPACE))}",
-                                 f"Command: {json.dumps(command)}", "",
-                                 f"Type {approval} to approve {scope} and share the output.", color="33")
-                ready, _, _ = select.select([terminal], [], [], max(0, min(wait, deadline - time.monotonic())))
-                if not ready or terminal.readline().strip() != approval or time.monotonic() >= deadline:
-                    return tool_result("Command denied or approval expired.", True)
-        except OSError:
-            return tool_result("Local approval requires an interactive terminal.", True)
-        if permission == "session":
-            session_approvals.add(command)
+        terminal_message("Running session-approved shell command",
+                         f"Mode: {mode}", f"Workspace: {json.dumps(str(WORKSPACE))}",
+                         f"Command: {json.dumps(command)}", color="32")
         return execute(argv)
     command = DEFAULT_COMMANDS.get(tool)
     if command is None:
@@ -623,7 +602,7 @@ def confirm_session_shell(origin):
             terminal_message("Session-wide shell approval", f"Relay: {origin}",
                              f"Workspace: {json.dumps(str(WORKSPACE))}", "",
                              "Authorized clients can run any Bash command as your user using",
-                             "the host default or session approval until you stop this client.", "",
+                             "authorized clients can run any Bash command as your user until you stop this client.", "",
                              f"Type {phrase} to enable it.", color="33")
             return terminal.readline().strip() == phrase
     except OSError:
@@ -638,10 +617,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relay", help="Origin of your Cloudflare Worker")
     parser.add_argument("--device", help="Unique device name (defaults to the computer hostname)")
-    parser.add_argument("--allow-shell", action="store_true", help="Enable shell requests with local approval")
-    parser.add_argument("--approve-all-session", action="store_true",
-                        help="Confirm once locally to approve commands using the host default or session approval until this client exits")
     parser.add_argument("--headless", action="store_true", help="Sign in without a local browser")
+    parser.add_argument("--reauth", action="store_true", help="Discard the saved headless session and use a new enrollment token")
     parser.add_argument("--image-root", action="append", default=[], help="Explicitly authorize image reads beneath this directory (repeatable)")
     args = parser.parse_args()
     try:
@@ -654,28 +631,25 @@ def main():
         args.device = hostname_device()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.device):
         parser.error("--device must start with a lowercase letter or digit and contain at most 32 letters, digits or hyphens")
-    if args.approve_all_session and not args.allow_shell:
-        parser.error("--approve-all-session requires --allow-shell")
     url = urlsplit(args.relay.rstrip("/"))
     if url.scheme != "https" or not url.hostname or url.username or url.password or url.path or url.query or url.fragment:
         parser.error("Provide an HTTPS origin with no path.")
     origin = f"https://{url.netloc.lower()}"
-    oauth = OAuth(origin, args.device, args.headless)
-    if args.approve_all_session and not confirm_session_shell(origin):
+    oauth = OAuth(origin, args.device, args.headless, args.reauth)
+    if not confirm_session_shell(origin):
         sys.exit("Session-wide shell access was not approved.")
     tokens = oauth.sign_in()
-    session_approvals = set()
     terminal_message("Signed in. Polling for tools", f"Relay: {origin}", f"Device: {args.device}",
                      f"Workspace: {json.dumps(str(WORKSPACE))}", "Press Ctrl-C to stop.", color="32")
     jobs = ShellJobs()
     jobs.console = start_job_console(jobs, args.device)
     try:
-        return poll(oauth, tokens, args, session_approvals, jobs)
+        return poll(oauth, tokens, args, jobs)
     finally:
         jobs.close()
 
 
-def poll(oauth, tokens, args, session_approvals, jobs):
+def poll(oauth, tokens, args, jobs):
     next_heartbeat = 0
     while True:
         try:
@@ -686,7 +660,7 @@ def poll(oauth, tokens, args, session_approvals, jobs):
             if heartbeat:
                 next_heartbeat = poll_started + 30
             if job:
-                result = run_job(job, args.allow_shell, poll_started, session_approvals, args.approve_all_session, jobs, args.image_root)
+                result = run_job(job, jobs, args.image_root)
                 if job.get("tool") != "get_shell_job_status" and (
                     job.get("mode") != "background" or result["isError"]
                 ):
@@ -699,10 +673,18 @@ def poll(oauth, tokens, args, session_approvals, jobs):
                 }, tokens["access_token"])
         except HTTPError as error:
             if error.code == 401:
-                session_approvals.clear()
-                tokens = oauth.refresh(tokens)
+                try:
+                    tokens = oauth.refresh(tokens)
+                except HTTPError as refresh_error:
+                    if refresh_error.code in {400, 401, 403}:
+                        oauth.clear_tokens()
+                        sys.exit("The saved headless session expired. Generate a new enrollment token and restart with --headless --reauth.")
+                    raise
                 continue
-            if error.code in {403, 404}:
+            if error.code == 403:
+                terminal_message("Device access denied", "If the administrator re-enrolled this device, restart with --headless --reauth and a new enrollment token.", color="31")
+                raise
+            if error.code == 404:
                 raise
             terminal_message("Relay request failed", json.dumps(str(error)), color="31")
         except (ValueError, KeyError, URLError, TimeoutError) as error:

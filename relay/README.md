@@ -3,8 +3,9 @@
 Deploy a Worker in your Cloudflare account. The Worker handles MCP and OAuth.
 The Python client makes outbound HTTPS requests and offers
 `git_status` and `python_version`. It can also run Bash
-commands after local approval when started with `--allow-shell`. The workspace defaults to the directory
-where you launch the client.
+commands after a one-time local session confirmation at startup. Shell access
+is always enabled; the workspace defaults to the directory where you launch
+the client.
 
 ## 1. Deploy the relay
 
@@ -33,15 +34,15 @@ For GitHub sign-in, [register a GitHub OAuth app](https://github.com/settings/ap
 Use your Worker origin as its homepage and the same origin plus
 `/github/callback` as its authorization callback URL. For the davlug3 deployment,
 the callback is `https://local-commander.davlug3.workers.dev/github/callback`.
-In the `[vars]` section of `wrangler.toml`, add the app client ID and your numeric
-GitHub user ID. The Worker compares the numeric ID during sign-in.
+In the `[vars]` section of `wrangler.toml`, set the app client ID and the
+allowed GitHub login. The Worker compares the authenticated GitHub login against
+`GITHUB_ALLOWED_ACCOUNT` on every GitHub sign-in. This variable also identifies
+the owner account attached to headless device enrollments.
 
 ```toml
 GITHUB_CLIENT_ID = "YOUR_GITHUB_OAUTH_APP_CLIENT_ID"
-GITHUB_OWNER_ID = "YOUR_NUMERIC_GITHUB_USER_ID"
+GITHUB_ALLOWED_ACCOUNT = "YOUR_GITHUB_LOGIN"
 ```
-
-You can find your numeric user ID with `gh api users/YOUR_LOGIN --jq .id`.
 
 Upload the app's client secret through Wrangler. The GitHub button appears
 when the client ID and secret are configured.
@@ -92,27 +93,19 @@ server is also available for local Codex and OpenAI Secure MCP Tunnel.
 
 ## Shell approval modes
 
-Append `--allow-shell` when starting the client to enable Bash requests.
-For blanket approval, start it with both flags:
+Shell access is always enabled. At startup, type the full `approve all <code>`
+phrase shown in the terminal, then sign in. This grants authorized OAuth clients
+on the relay permission to run Bash commands as your local user for the lifetime
+of that host-client session. Commands are not prompted individually; the
+terminal displays each command before it runs. Stop the client to revoke this
+session-wide approval.
 
-```bash
-python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
-  --allow-shell --approve-all-session https://YOUR-WORKER.workers.dev
-```
+| Request permission | Behavior |
+| --- | --- |
+| Omitted | Run without another prompt |
+| `once` | Run without another prompt (session-wide approval is active) |
+| `session` | Run without another prompt (session-wide approval is active) |
 
-Type the full `approve all <code>` phrase shown in the terminal, then sign in.
-This grants any OAuth client with shell access on the relay permission to run
-Bash commands as your local user under the host default or session mode.
-The terminal displays commands run without prompting. Stop the client to clear
-the startup approval.
-
-| Request permission | With `--allow-shell` | With both flags and startup approval |
-| --- | --- | --- |
-| Omitted (host default) | Prompt once for that run | Run without another prompt |
-| `once` | Prompt for that run | Prompt for that run |
-| `session` | Prompt the first time for each exact command | Run without another prompt |
-
-Exact-command approvals clear when the client exits or renews its OAuth token.
 Bash starts in the client workspace and runs with the current user's permissions.
 Shell commands can contain up to 65,536 characters per request. Foreground commands have a 15-second execution timeout; returned output is limited to 8 KiB. The host OS may impose a lower argument-size limit for multibyte commands.
 
@@ -155,7 +148,7 @@ Run one client per device with a unique name on the same relay, for example:
 
 ```bash
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \\
-  --device laptop --allow-shell https://YOUR-WORKER.workers.dev
+  --device laptop https://YOUR-WORKER.workers.dev
 ```
 
 If you omit `--device`, the client uses its computer hostname, lowercased and
@@ -182,14 +175,55 @@ local dashboard. The remote dashboard has no shell execution controls.
 
 ## Headless sign-in
 
-Add `--headless` to the host startup command when the host has no browser.
-Open the printed URL on another device and sign in with GitHub or the owner
-passphrase. Enter the six-digit pairing code displayed on the relay page into
-the terminal that started the request. The terminal matches the code to its
-sign-in attempt and uses PKCE for redemption. This requires the updated Worker
-and host client. The code expires after five minutes, works once, and locks
-after five incorrect guesses. Restart pairing to get a new code.
+Headless mode does not open a sign-in URL, wait for a browser callback, or
+prompt for a pairing PIN. Instead, an administrator creates a short-lived,
+one-time enrollment token in the relay admin interface at `/admin`.
 
+1. Open `https://YOUR_RELAY_ORIGIN/admin` and sign in with the allowed GitHub
+   account. The account is configured by `GITHUB_ALLOWED_ACCOUNT` in
+   `wrangler.toml`.
+2. Enter the exact device name that the client will use, then generate a token.
+   The token is shown once, expires after five minutes, and can be redeemed once.
+3. Set the token as `HEADLESS_ENROLLMENT_TOKEN` in the client environment and
+   start `connect.py --headless --device DEVICE_NAME`.
+4. Store the token in a secret manager or Colab Secrets. Do not put it in source
+   control, shell history, notebook output, or logs.
+
+The Worker stores only a SHA-256 hash of each enrollment token. Redemption is
+atomic and binds the resulting host authorization to the selected device and a
+unique enrollment ID. The admin page lists enrolled devices and can revoke
+them; revocation blocks further host requests from that device, including
+existing OAuth sessions. Re-enrolling rotates the enrollment ID, so old
+sessions remain invalid.
+
+After first enrollment, the client stores only its OAuth refresh token and
+client ID under `$XDG_DATA_HOME/local-commander/auth/DEVICE.json` (or
+`~/.local/share/local-commander/auth/DEVICE.json`) with user-only file
+permissions. Normal restarts reuse that refresh token without another
+one-time enrollment token. To replace a revoked or compromised session, create
+a new token and restart with `--headless --reauth`. Colab runtimes are
+short-lived; create a fresh token and update the Colab Secret for each new
+runtime.
+
+The admin API accepts only an OAuth dashboard token with owner and admin
+properties. Protect `/admin` with Cloudflare Access as an additional layer if
+you want Access login in front of the admin page; do not protect the entire
+Worker because the headless client and MCP endpoints must remain reachable.
+Use a path-scoped Access application for `/admin` and `/admin/*`, not Worker-wide Access,
+which can interfere with WebSocket-based Worker routes. See
+[Cloudflare Access for Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/).
+
+`GITHUB_ALLOWED_ACCOUNT` remains a Worker variable and determines the GitHub
+account identity attached to newly enrolled host sessions. No `HEADLESS_PASSWORD`
+Worker secret or GitHub Actions secret is required for headless enrollment.
+If you configured the old shared password, remove it from Cloudflare and GitHub:
+
+```bash
+npx wrangler secret delete HEADLESS_PASSWORD
+gh secret delete HEADLESS_PASSWORD
+```
+
+Interactive browser sign-in continues to use GitHub OAuth.
 
 ## Authorized image previews
 

@@ -1,4 +1,3 @@
-import time
 import unittest
 from unittest.mock import patch
 
@@ -13,7 +12,7 @@ class ShellLimitTests(unittest.TestCase):
             "remainingMs": 70000,
         }
         with patch("connect.terminal_message"):
-            return run_job(job, True, time.monotonic(), set(), approve_all=True)
+            return run_job(job)
 
     def test_accepts_maximum_length(self):
         command = "printf ok; #" + "x" * (65536 - len("printf ok; #"))
