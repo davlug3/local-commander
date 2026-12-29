@@ -74,7 +74,21 @@ test('GitHub callback allows only numeric IDs in GH_ACCOUNT_ID and sets userId t
   assert.equal(response.status, 303);
   assert.equal(provider.calls.length, 1);
   assert.equal(provider.calls[0].userId, '987654');
-  assert.deepEqual(provider.calls[0].props, {owner: true, admin: true, role: 'dashboard'});
+  assert.deepEqual(provider.calls[0].props, {owner: true, admin: true, role: 'dashboard', githubLogin: 'renamed-login'});
+
+  const namedProvider = fakeProvider();
+  await githubCallback(namedProvider, req, BASE_ENV, () => {}, {
+    fetch: githubFetch({id: 112188845, login: 'davlug3', name: '  Dav\nLug\u0000  '}),
+  });
+  assert.deepEqual(namedProvider.calls[0].props, {
+    owner: true, admin: true, role: 'dashboard', githubLogin: 'davlug3', githubName: 'Dav Lug',
+  });
+
+  const oddNameProvider = fakeProvider();
+  await githubCallback(oddNameProvider, req, BASE_ENV, () => {}, {
+    fetch: githubFetch({id: 112188845, login: '<script>alert(1)</script>', name: null}),
+  });
+  assert.deepEqual(oddNameProvider.calls[0].props, {owner: true, admin: true, role: 'dashboard'});
 
   const deniedProvider = fakeProvider();
   await assert.rejects(
@@ -242,6 +256,43 @@ test('admin API enforces current allowlist membership even for previously minted
   assert.equal(crossOrigin.relayCalls.length, 0);
 
   assert.equal((await handleAdminRequest(new Request(ORIGIN + '/admin/devices'), BASE_ENV, crossOrigin.deps)).status, 401);
+});
+
+test('admin /me returns verified GitHub identity and requires admin token', async () => {
+  const token = adminToken('112188845');
+  token.grant.props.githubLogin = 'davlug3';
+  token.grant.props.githubName = 'Dav Lug';
+  const {deps, relayCalls} = adminDeps(token);
+
+  const res = await handleAdminRequest(new Request(ORIGIN + '/admin/me', {
+    headers: {Authorization: 'Bearer token'},
+  }), BASE_ENV, deps);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await res.json(), {id: '112188845', login: 'davlug3', name: 'Dav Lug'});
+  assert.equal(relayCalls.length, 0);
+
+  const legacy = adminDeps(adminToken('987654'));
+  const legacyRes = await handleAdminRequest(new Request(ORIGIN + '/admin/me', {
+    headers: {Authorization: 'Bearer token'},
+  }), BASE_ENV, legacy.deps);
+  assert.equal(legacyRes.status, 200);
+  assert.deepEqual(await legacyRes.json(), {id: '987654', login: null, name: null});
+
+  const badProps = adminToken('112188845');
+  badProps.grant.props.githubLogin = '<script>';
+  badProps.grant.props.githubName = 'x'.repeat(200);
+  const badRes = await handleAdminRequest(new Request(ORIGIN + '/admin/me', {
+    headers: {Authorization: 'Bearer token'},
+  }), BASE_ENV, adminDeps(badProps).deps);
+  const badBody = await badRes.json();
+  assert.equal(badBody.login, null);
+  assert.equal(badBody.name.length, 100);
+
+  assert.equal((await handleAdminRequest(new Request(ORIGIN + '/admin/me'), BASE_ENV, deps)).status, 401);
+  assert.equal((await handleAdminRequest(new Request(ORIGIN + '/admin/me', {
+    headers: {Authorization: 'Bearer token'},
+  }), BASE_ENV, adminDeps(adminToken('555')).deps)).status, 403);
 });
 
 test('worker entrypoint and auth module use only GH_ bindings and no passphrase or legacy vars', () => {

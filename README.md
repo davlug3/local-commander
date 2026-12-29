@@ -27,8 +27,10 @@ the project directory you want it to use as its workspace.
    account (numeric user ID in
    [`GH_ACCOUNT_ID`](relay/README.md#1-deploy-the-relay)). Enter a device name
    such as `laptop` (1–32 lowercase letters, digits, and hyphens), and click
-   **Generate token**. The page gives you **Copy token** and a **Copy one-line
-   command** button with the full install + token + launch command filled in.
+   **Generate token**. Once signed in, the dashboard shows your GitHub handle
+   (`@username`), display name, and numeric GitHub ID, and gives you **Copy
+   token** and a **Copy one-line command** button with the full install + token +
+   launch command filled in.
 
 2. **Run one single-line command** on the machine you want ChatGPT to control
    (start it from the project directory you want as the workspace). Either copy

@@ -82,11 +82,22 @@ export function githubEnabled(env) {
   return Boolean(env.GH_CLIENT_ID && env.GH_CLIENT_SECRET);
 }
 
-export async function approve(provider, auth, headers, env, userId) {
+function cleanGithubLogin(value) {
+  return typeof value === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(value) ? value : "";
+}
+
+function cleanGithubName(value) {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+}
+
+export async function approve(provider, auth, headers, env, userId, github = {}) {
   if (!isAllowedGithubUser(env, userId)) {
     throw new Error("GitHub account is not allowed.");
   }
   const role = roleFor(auth, env.RELAY_ORIGIN);
+  const login = cleanGithubLogin(github.login);
+  const name = cleanGithubName(github.name);
   const { redirectTo } = await provider.completeAuthorization({
     request: auth,
     userId: String(userId),
@@ -96,6 +107,8 @@ export async function approve(provider, auth, headers, env, userId) {
       owner: true,
       admin: role === "dashboard",
       role,
+      ...(login ? { githubLogin: login } : {}),
+      ...(name ? { githubName: name } : {}),
       ...(role === "host" ? { device: deviceFor(auth) } : {}),
     },
   });
@@ -178,7 +191,7 @@ export async function githubCallback(provider, request, env, setStage, deps = {}
     throw new Error("GitHub account is not allowed.");
   }
   setStage("localcommander-grant");
-  return approve(provider, auth, headers, env, String(profile.id));
+  return approve(provider, auth, headers, env, String(profile.id), { login: profile.login, name: profile.name });
 }
 
 export async function handleHeadlessAuthorize(provider, raw, env, relay) {
@@ -288,6 +301,12 @@ export async function handleAdminRequest(request, env, deps) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     const origin = request.headers.get("Origin");
     if (origin !== null && origin !== env.RELAY_ORIGIN) return json({ error: "forbidden" }, 403);
+  }
+
+  if (request.method === "GET" && url.pathname === "/admin/me") {
+    const login = cleanGithubLogin(adminProps.githubLogin);
+    const name = cleanGithubName(adminProps.githubName);
+    return json({ id: String(tokenInfo.userId), login: login || null, name: name || null });
   }
 
   if (request.method === "POST" && url.pathname === "/admin/enrollments") {
