@@ -93,20 +93,38 @@ pins action references to commit SHAs.
 
 `OWNER_PASSPHRASE` sign-in has been removed: GitHub OAuth restricted to
 `GH_ACCOUNT_ID` is the only interactive sign-in method for `/admin`, MCP
-clients, and browser host pairing. If upgrading an older deployment, delete
-leftover Cloudflare secrets once (additive `--secrets-file` keeps them otherwise):
+clients, and browser host pairing. On the hosted `local-commander` deployment,
+the legacy Worker secrets (`GITHUB_CLIENT_SECRET`, `OWNER_PASSPHRASE`, the old
+static `LOCAL_COMMANDER_KEY`, and `HOST_TOKEN`) have **already been deleted**;
+the only remaining Worker secret is `GH_CLIENT_SECRET`.
+
+If upgrading an older self-hosted fork, delete leftover Cloudflare secrets once
+(additive `--secrets-file` keeps omitted secrets otherwise). `wrangler secret
+delete` prompts for confirmation on each key:
 
 ```bash
 cd relay
 npx wrangler secret delete OWNER_PASSPHRASE
 npx wrangler secret delete HEADLESS_PASSWORD
+npx wrangler secret delete HEADLESS_ENROLLMENT_TOKEN
 npx wrangler secret delete GITHUB_CLIENT_SECRET  # replaced by GH_CLIENT_SECRET (uploaded via --secrets-file)
+npx wrangler secret delete HOST_TOKEN            # pre-OAuth legacy secret
 npx wrangler secret delete LOCAL_COMMANDER_KEY   # only the old static Wrangler secret; LOCAL_COMMANDER_KEY is a client env var now
 ```
 
-Old plain-text vars `GITHUB_CLIENT_ID`, `GITHUB_ALLOWED_ACCOUNT`, and
-`GITHUB_OWNER_ID` are removed automatically by the next deploy because they
-are not declared in `[vars]` or passed via `--var`.
+Or non-interactively in one merge-patch request (`null` deletes only the listed
+keys and keeps every other secret, including `GH_CLIENT_SECRET`):
+
+```bash
+f="$(mktemp)" && chmod 600 "$f"
+printf '%s\n' '{"GITHUB_CLIENT_SECRET":null,"OWNER_PASSPHRASE":null,"HEADLESS_PASSWORD":null,"HEADLESS_ENROLLMENT_TOKEN":null,"HOST_TOKEN":null,"LOCAL_COMMANDER_KEY":null}' > "$f"
+npx wrangler secret bulk "$f" --name local-commander
+rm -f "$f"
+```
+
+Old plain-text vars `GITHUB_CLIENT_ID`, `GITHUB_ACCOUNT_ID`,
+`GITHUB_ALLOWED_ACCOUNT`, and `GITHUB_OWNER_ID` are removed automatically by the
+next deploy because they are not declared in `[vars]` or passed via `--var`.
 
 ### Manual deployment without GitHub Actions
 
@@ -243,13 +261,13 @@ The remote dashboard has no shell execution controls.
 ## Headless sign-in
 
 Headless mode does not open a sign-in URL, wait for a browser callback, or
-prompt for a pairing PIN or `/dev/tty` phrase. Instead, an administrator creates
+prompt for a pairing code or `/dev/tty` phrase. Instead, an administrator creates
 a short-lived, one-time enrollment token in the admin console at `/admin`.
 
-1. Open `https://YOUR_RELAY_ORIGIN/admin` and sign in with a GitHub account whose
-   numeric ID is in `GH_ACCOUNT_ID`. Removed allowlist entries immediately
-   lose access to `/admin/*` API endpoints, even for previously issued access
-   tokens.
+1. Open `https://YOUR_RELAY_ORIGIN/admin`, click **Sign in**, then **Sign in with
+   GitHub** using a GitHub account whose numeric ID is in `GH_ACCOUNT_ID`. Removed
+   allowlist entries immediately lose access to `/admin/*` API endpoints, even
+   for previously issued access tokens.
 2. Enter the exact device name that the client will use (e.g. `colab`) and
    click **Generate token**. The token is shown once, expires after five
    minutes, and can be redeemed once.
@@ -296,6 +314,12 @@ by the Worker on every host poll and result submission:
   its `enrollmentId` and invalidates the previous session. Old clients receive
   `403` on their next poll; restart them with a fresh `LOCAL_COMMANDER_KEY` to
   re-enroll.
+- **Interactive pairing on a headless-managed name:** browser-paired clients
+  (loopback OAuth without an `/admin` token) do not have an `enrollmentId`. If a
+  device name is currently registered as managed by `/admin` enrollment,
+  pairing interactively with that same `--device` name gets `403` on device
+  checks. Revoke the managed device in `/admin` first (after stopping the old
+  client) or choose a different `--device` name.
 - If a token is redeemed but grant creation subsequently fails (for example, a
   transient KV outage), that one-time token is consumed and a new one must be
   minted in `/admin`.
@@ -326,3 +350,15 @@ content through the authenticated relay. No image is published to a URL.
 Image sharing is independent of shell approval and does not grant write
 access. Restart to change approved directories. Existing host clients can
 still use text tools; update and reconnect them for image support.
+
+## Troubleshooting
+
+### HTTP 403 with `error code: 1010`
+
+If a custom script or test client gets a plain-text `403` body saying
+`error code: 1010` from `server: cloudflare`, Cloudflare's bot check blocked the
+client's browser/TLS signature (for example, Python `urllib`'s default
+`Python-urllib/...` User-Agent). This response comes from Cloudflare, not the
+Worker. `connect.py` sends `User-Agent: LocalCommander/0.3` and is not blocked;
+for your own scripts, send a non-browser bot User-Agent instead of Python's
+default (for example, `curl` works as-is).

@@ -3,6 +3,19 @@
 Connect ChatGPT to your Linux, WSL, Termux, or Colab environment. Run shell
 commands, check Git status, monitor background jobs, and view authorized image previews on a selected device.
 
+## How access works
+
+- `/admin`, ChatGPT MCP access, and browser host pairing all use **GitHub
+  sign-in** restricted to numeric GitHub user IDs in `GH_ACCOUNT_ID` (passphrase
+  login has been removed).
+- `/admin` mints **5-minute, one-time** headless tokens bound to a device name.
+  Set the token as `LOCAL_COMMANDER_KEY` in the **client** environment — it is
+  not a Cloudflare/Wrangler secret.
+- GitHub Actions is the Wrangler bridge: `GH_ACCOUNT_ID` (GitHub variable) and
+  `GH_CLIENT_SECRET` (GitHub secret) are synced to Cloudflare on deploy, along
+  with `GH_CLIENT_ID` in `wrangler.toml`. See
+  [`relay/README.md`](relay/README.md#1-deploy-the-relay).
+
 ## Quick start
 
 You need Python 3 and a machine that can make outbound HTTPS connections. Run
@@ -16,10 +29,11 @@ the project directory you want it to use as its workspace.
    ```
 
 2. Open `https://local-commander.davlug3.workers.dev/admin` in your browser,
-   sign in with an allowlisted GitHub account (see
-   [`GH_ACCOUNT_ID`](relay/README.md#1-deploy-the-relay)), enter a device
-   name such as `laptop` (1–32 lowercase letters, digits, and hyphens), and
-   click **Generate token**.
+   click **Sign in**, then **Sign in with GitHub** using an allowlisted GitHub
+   account (numeric user ID in
+   [`GH_ACCOUNT_ID`](relay/README.md#1-deploy-the-relay)). Enter a device name
+   such as `laptop` (1–32 lowercase letters, digits, and hyphens), and click
+   **Generate token**.
 
 3. Set the token as `LOCAL_COMMANDER_KEY` in the client's environment and start
    it in headless mode with the exact same device name. Using `read -s` keeps
@@ -45,11 +59,13 @@ the project directory you want it to use as its workspace.
 `LOCAL_COMMANDER_KEY` is the one-time enrollment token from `/admin`, not a
 server secret. It expires after five minutes and can only be used once. The
 client saves its OAuth refresh token under
-`~/.local/share/local-commander/auth/laptop.json` (mode `0600`). Later runs can
-omit `LOCAL_COMMANDER_KEY` to reuse that saved session. If `LOCAL_COMMANDER_KEY`
-is set, it always takes precedence over any cached session. To re-enroll after
-a device is revoked, generate a new token in `/admin` and run with it set (or
-add `--reauth`).
+`$XDG_DATA_HOME/local-commander/auth/laptop.json` (default
+`~/.local/share/local-commander/auth/laptop.json`, mode `0600`). Later runs can
+omit `LOCAL_COMMANDER_KEY` to reuse that saved session. Setting
+`LOCAL_COMMANDER_KEY` to a fresh token always overrides the saved session — use
+that to re-enroll after a device is revoked or rotated. Passing `--reauth`
+without `LOCAL_COMMANDER_KEY` discards the saved session, but headless sign-in
+still requires a fresh `LOCAL_COMMANDER_KEY` afterward.
 
 Shell execution is enabled for the whole session without per-command prompts.
 In `--headless` mode, shell access is pre-authorized by the admin-minted token
