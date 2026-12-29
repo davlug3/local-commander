@@ -452,6 +452,29 @@ export class Relay extends DurableObject {
         return json({ ok: true, device, createdBy: grant.createdBy });
       });
     }
+    if (pathname === "/enrollment/attach-grant") {
+      const { device, enrollmentId, userId, grantId } = await request.json();
+      if (!devicePattern.test(device ?? "") || typeof enrollmentId !== "string" || enrollmentId.length > 64 ||
+          typeof userId !== "string" || !/^\d+$/.test(userId) ||
+          typeof grantId !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(grantId)) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      return this.ctx.blockConcurrencyWhile(async () => {
+        const key = "managed-device:" + device;
+        const record = await this.ctx.storage.get(key);
+        if (!record || record.active !== true || record.enrollmentId !== enrollmentId) {
+          return json({ error: "stale_enrollment" }, 409);
+        }
+        await this.ctx.storage.put(key, { ...record, oauthGrantId: grantId, oauthUserId: userId });
+        return json({ ok: true });
+      });
+    }
+    if (pathname === "/devices/get") {
+      const { device } = await request.json();
+      if (!devicePattern.test(device ?? "")) return json({ error: "invalid_request" }, 400);
+      const record = await this.ctx.storage.get("managed-device:" + device);
+      return json({ record: record || null });
+    }
     if (pathname === "/devices/check") {
       const { device, enrollmentId } = await request.json();
       if (!devicePattern.test(device ?? "")) return json({ error: "invalid_request" }, 400);
@@ -462,13 +485,21 @@ export class Relay extends DurableObject {
     }
     if (pathname === "/devices/list-managed") {
       const entries = await this.ctx.storage.list({ prefix: "managed-device:", limit: 128 });
-      return json({ devices: Array.from(entries, ([key, value]) => ({
-        name: key.slice("managed-device:".length),
-        active: value.active === true,
-        enrolledAt: value.enrolledAt ?? null,
-        enrolledBy: value.enrolledBy ?? null,
-        lastUsedAt: value.lastUsedAt ?? null,
-      })) });
+      const devices = [];
+      for (const [key, value] of entries) {
+        const name = key.slice("managed-device:".length);
+        devices.push({
+          name,
+          active: value.active === true,
+          enrolledAt: value.enrolledAt ?? null,
+          enrolledBy: value.enrolledBy ?? null,
+          lastUsedAt: value.lastUsedAt ?? null,
+          lastSeen: (await this.ctx.storage.get("device:" + name)) ?? null,
+          ...(value.oauthGrantId ? { oauthGrantId: value.oauthGrantId } : {}),
+          ...(value.oauthUserId ? { oauthUserId: value.oauthUserId } : {}),
+        });
+      }
+      return json({ devices });
     }
     if (pathname === "/devices/revoke") {
       const { device } = await request.json();
@@ -614,6 +645,8 @@ function adminDashboard() {
 .token{font-family:var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}
 .device{display:flex;gap:14px;align-items:center;justify-content:space-between}
 .device button{min-height:36px;padding:5px 12px}
+.device-meta{display:block;color:var(--muted);font-size:.85rem;margin-top:3px}
+.device-buttons{display:flex;gap:8px;flex-wrap:wrap}
 .identity{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 4px;padding:12px 16px;border:1px solid var(--edge);border-radius:8px;background:var(--card)}
 .identity strong{font-family:var(--mono)}
 .identity .muted{color:var(--muted)}
@@ -627,7 +660,7 @@ function adminDashboard() {
 <form id="enroll"><label for="device">Device name (must match client --device)</label><div class="actions"><input id="device" name="device" required pattern="[a-z0-9][a-z0-9-]{0,31}" maxlength="32" value="laptop"><button class="primary" type="submit">Generate token</button></div></form>
 <div id="token-panel" hidden><p>Copy this token now. It will not be shown again.</p><textarea id="token" class="token" rows="3" readonly></textarea><p>Minted for device <code id="token-device"></code> — client must use <code>--device</code> <strong id="token-device-name"></strong>.</p><label for="one-liner">One-line setup command (downloads, sets LOCAL_COMMANDER_KEY, and starts the client; embeds the token so it may appear in shell history)</label><textarea id="one-liner" class="token" rows="4" readonly></textarea><div class="actions"><button id="copy" type="button">Copy token</button><button id="copy-cmd" type="button">Copy one-line command</button><span id="expiry"></span></div></div>
 </div>
-<div class="panel"><h2>Managed devices</h2><p>Revoking a device blocks its existing host session.</p><ul id="devices"></ul></div>
+<div class="panel"><h2>Managed devices</h2><p><strong>Extend session</strong> adds 30 days to a device's sign-in without restarting the client (or, if its session already expired, gives you a fresh token below). <strong>Revoke</strong> blocks its existing host session immediately.</p><ul id="devices"></ul></div>
 <div class="actions"><button id="sign-out" type="button">Sign out</button></div>
 </section></main>
 <script nonce="${nonce}">
@@ -655,8 +688,50 @@ async function refreshAccessToken(){
 async function post(path,body,headers={}){const response=await fetch(path,{method:"POST",body,headers,cache:"no-store"});if(!response.ok){const e=new Error("Request failed");e.status=response.status;throw e;}return response.json();}
 async function api(path,method="GET",body,retried=false){const response=await fetch(path,{method,headers:{Authorization:"Bearer "+accessToken,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,cache:"no-store"});if(response.status===401&&!retried&&await refreshAccessToken())return api(path,method,body,true);if(!response.ok){const e=new Error("Admin request failed");e.status=response.status;throw e;}return response.json();}
 signIn.onclick=async()=>{signIn.disabled=true;try{const registration=await post("/register",JSON.stringify({client_name:"Local Commander admin",redirect_uris:[callback],token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"]}),{"Content-Type":"application/json"});const verifier=random(),state=random();const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier));const challenge=btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");sessionStorage.setItem("lc-admin-oauth",JSON.stringify({client_id:registration.client_id,verifier,state}));location.assign("/authorize?"+new URLSearchParams({client_id:registration.client_id,redirect_uri:callback,resource,response_type:"code",scope:"dashboard:read",state,code_challenge:challenge,code_challenge_method:"S256"}));}catch{stateLine.textContent="Could not start sign-in. Try again.";signIn.disabled=false;}};
-async function loadDevices(){const data=await api("/admin/devices");const list=document.querySelector("#devices");list.replaceChildren();for(const device of data.devices){const item=document.createElement("li"),row=document.createElement("div"),label=document.createElement("span");row.className="device";label.textContent=device.name+" · "+(device.active?"Active":"Revoked")+(device.enrolledAt?" · Enrolled "+new Date(device.enrolledAt).toLocaleString():"");row.append(label);if(device.active){const revoke=document.createElement("button");revoke.type="button";revoke.textContent="Revoke";revoke.onclick=async()=>{revoke.disabled=true;try{await api("/admin/devices/revoke","POST",{device:device.name});await loadDevices();}catch{stateLine.textContent="Could not revoke device.";revoke.disabled=false;}};row.append(revoke);}item.append(row);list.append(item);}if(!data.devices.length){const item=document.createElement("li");item.textContent="No managed devices yet.";list.append(item);}}
-document.querySelector("#enroll").onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const data=await api("/admin/enrollments","POST",{device:document.querySelector("#device").value});document.querySelector("#token").value=data.token;document.querySelector("#token-device").textContent=data.device;document.querySelector("#token-device-name").textContent=data.device;document.querySelector("#one-liner").value='curl -fsSL '+location.origin+'/install | bash && LOCAL_COMMANDER_KEY="'+data.token+'" python3 "$HOME/.local/share/local-commander/connect.py" --headless --device '+data.device+' '+location.origin;document.querySelector("#token-panel").hidden=false;document.querySelector("#expiry").textContent="Expires "+new Date(data.expiresAt).toLocaleTimeString();stateLine.textContent="Enrollment token created for device "+data.device+". Copy the token or the one-line setup command.";await loadDevices();}catch{stateLine.textContent="Could not create enrollment token. Check the device name and sign-in.";}finally{button.disabled=false;}};
+function showMintedToken(data){document.querySelector("#token").value=data.token;document.querySelector("#token-device").textContent=data.device;document.querySelector("#token-device-name").textContent=data.device;document.querySelector("#one-liner").value='curl -fsSL '+location.origin+'/install | bash && LOCAL_COMMANDER_KEY="'+data.token+'" python3 "$HOME/.local/share/local-commander/connect.py" --headless --device '+data.device+' '+location.origin;document.querySelector("#token-panel").hidden=false;document.querySelector("#expiry").textContent="Expires "+new Date(data.expiresAt).toLocaleTimeString();}
+async function loadDevices(){
+  const data=await api("/admin/devices");
+  const list=document.querySelector("#devices");
+  list.replaceChildren();
+  for(const device of data.devices){
+    const item=document.createElement("li"),row=document.createElement("div"),info=document.createElement("div"),label=document.createElement("span"),meta=document.createElement("span");
+    row.className="device";
+    label.textContent=device.name+" · "+(device.active?"Active":"Revoked");
+    meta.className="device-meta";
+    const parts=[];
+    if(device.lastSeen)parts.push((Date.now()-device.lastSeen<90000?"Online":"Offline")+" (last seen "+new Date(device.lastSeen).toLocaleTimeString()+")");
+    if(device.enrolledAt)parts.push("Enrolled "+new Date(device.enrolledAt).toLocaleString());
+    if(device.active)parts.push(device.sessionExpiresAt?"Session expires "+new Date(device.sessionExpiresAt).toLocaleString():"Session expiry unknown · click Extend session to refresh");
+    meta.textContent=parts.join(" · ");
+    info.append(label,meta);
+    row.append(info);
+    if(device.active){
+      const buttons=document.createElement("div");buttons.className="device-buttons";
+      const extend=document.createElement("button");extend.type="button";extend.textContent="Extend session";
+      extend.onclick=async()=>{
+        extend.disabled=true;
+        try{
+          const result=await api("/admin/devices/extend","POST",{device:device.name});
+          if(result.extendedGrants>0){
+            stateLine.textContent="Extended session for "+device.name+" until "+new Date(result.sessionExpiresAt).toLocaleString()+". Keep the client running — no restart or new token needed.";
+          }else{
+            showMintedToken(result);
+            stateLine.textContent="The previous session for "+device.name+" had already expired. A fresh token is ready below — run the one-line command on "+device.name+" within 5 minutes.";
+          }
+          await loadDevices();
+        }catch{stateLine.textContent="Could not extend session for "+device.name+".";}
+        finally{extend.disabled=false;}
+      };
+      const revoke=document.createElement("button");revoke.type="button";revoke.textContent="Revoke";
+      revoke.onclick=async()=>{revoke.disabled=true;try{await api("/admin/devices/revoke","POST",{device:device.name});await loadDevices();}catch{stateLine.textContent="Could not revoke device.";revoke.disabled=false;}};
+      buttons.append(extend,revoke);
+      row.append(buttons);
+    }
+    item.append(row);list.append(item);
+  }
+  if(!data.devices.length){const item=document.createElement("li");item.textContent="No managed devices yet.";list.append(item);}
+}
+document.querySelector("#enroll").onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const data=await api("/admin/enrollments","POST",{device:document.querySelector("#device").value});showMintedToken(data);stateLine.textContent="Enrollment token created for device "+data.device+". Copy the token or the one-line setup command.";await loadDevices();}catch{stateLine.textContent="Could not create enrollment token. Check the device name and sign-in.";}finally{button.disabled=false;}};
 async function copyField(selector,label){const field=document.querySelector(selector);try{await navigator.clipboard.writeText(field.value);stateLine.textContent=label+" copied.";}catch{field.focus();field.select();stateLine.textContent=label+" selected. Press Ctrl/Cmd-C to copy.";}}
 document.querySelector("#copy").onclick=()=>copyField("#token","Token");
 document.querySelector("#copy-cmd").onclick=()=>copyField("#one-liner","One-line setup command");

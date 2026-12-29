@@ -313,6 +313,26 @@ any grant to KV, so invalid or expired tokens cannot create OAuth grants.
   `~/.local/share/local-commander/auth/DEVICE.json`) with mode `0600` and parent
   directory mode `0700`. Refresh tokens expire after 30 days (`refreshTokenTTL`).
 
+### Extending a device session
+
+Each headless device session's absolute 30-day expiry is stored on its OAuth
+grant in `OAUTH_KV` (`grant:{userId}:{grantId}`, field `expiresAt`, also the KV
+key's `expiration`). `/admin` → **Managed devices** shows each active device's
+session expiry and offers **Extend session** (`POST /admin/devices/extend`):
+
+- When the OAuth grant is still live, the endpoint extends both `expiresAt` and
+  the KV key `expiration` to `now + 30 days` in place. `refreshTokenId` and
+  `refreshTokenWrappedKey` are preserved and `refreshTokenIdleTTL` is unset, so
+  subsequent refreshes keep the extended expiry — the running host client does
+  not need a restart or a new enrollment token. Headless sign-in attaches
+  `oauthGrantId` to the managed-device record; older records (and interactive
+  loopback grants) are matched by `enrolledBy` prefix plus `redirectUri` and
+  `host:connect` scope.
+- If the grant is already expired or absent in KV, extending cannot resurrect a
+  refresh token, so the endpoint instead mints a fresh 5-minute, one-time
+  `LOCAL_COMMANDER_KEY` for that device name (returned as `token` when
+  `extendedGrants` is `0`). Re-enrolling rotates `enrollmentId` as usual.
+
 ### Revocation and re-enrollment
 
 Each headless enrollment gets a unique `enrollmentId`. The admin page lists

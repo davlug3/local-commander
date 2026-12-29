@@ -72,6 +72,13 @@ that to re-enroll after a device is revoked or rotated. Passing `--reauth`
 without `LOCAL_COMMANDER_KEY` discards the saved session, but headless sign-in
 still requires a fresh `LOCAL_COMMANDER_KEY` afterward.
 
+Host sessions last 30 days from sign-in. To keep a device signed in longer,
+open `/admin` → **Managed devices** and click **Extend session** next to the
+device. If its OAuth session is still valid, this adds 30 days in place — the
+running client keeps polling with no restart or new token. If the session has
+already expired, `/admin` instead mints a fresh 5-minute token and one-line
+command for that device name. (**Revoke** still blocks a device immediately.)
+
 Shell execution is enabled for the whole session without per-command prompts.
 In `--headless` mode, shell access is pre-authorized by the admin-minted token
 and no terminal prompt is shown. Without `--headless`, the client asks you to

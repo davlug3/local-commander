@@ -270,11 +270,99 @@ export async function handleHeadlessAuthorize(provider, raw, env, relay) {
     return json({ error: "authorization_failed" }, 400);
   }
   const completed = new URL(redirectTo);
+  const code = completed.searchParams.get("code");
   if (completed.origin !== env.RELAY_ORIGIN || completed.pathname !== new URL(auth.redirectUri).pathname ||
-      completed.searchParams.get("state") !== auth.state || !completed.searchParams.get("code")) {
+      completed.searchParams.get("state") !== auth.state || !code) {
     return json({ error: "authorization_failed" }, 400);
   }
-  return json({ code: completed.searchParams.get("code"), state: auth.state });
+
+  // workers-oauth-provider codes are `${userId}:${grantId}:${secret}`. Remember the grant
+  // ID on the managed-device record so /admin can extend this exact session later.
+  const codeParts = code.split(":");
+  const oauthGrantId = codeParts.length === 3 && /^[A-Za-z0-9_-]{16}$/.test(codeParts[1]) ? codeParts[1] : "";
+  if (oauthGrantId) {
+    try {
+      await relay("/enrollment/attach-grant", {
+        device, enrollmentId, userId: String(grant.createdBy), grantId: oauthGrantId,
+      });
+    } catch { /* non-fatal: extend falls back to redirectUri matching */ }
+  }
+  return json({ code, state: auth.state });
+}
+
+export function grantMatchesDevice(grant, origin, device) {
+  if (!grant || typeof grant !== "object" || !Array.isArray(grant.scope) ||
+      !grant.scope.includes(hostScope) || !devicePattern.test(device ?? "") ||
+      typeof grant.redirectUri !== "string") {
+    return false;
+  }
+  let url;
+  try { url = new URL(grant.redirectUri); } catch { return false; }
+  if (url.search || url.hash) return false;
+  if (url.pathname.startsWith("/headless/")) {
+    if (url.origin !== origin) return false;
+  } else if (!(url.protocol === "http:" && url.hostname === "127.0.0.1" && url.pathname.startsWith("/callback"))) {
+    return false;
+  }
+  return deviceFor({ redirectUri: grant.redirectUri }) === device;
+}
+
+const hostSessionTtlSeconds = 30 * 24 * 3600;
+
+async function readOauthGrant(env, key) {
+  if (!env.OAUTH_KV) return null;
+  try { return await env.OAUTH_KV.get(key, { type: "json" }); } catch { return null; }
+}
+
+async function currentDeviceGrant(env, device, record) {
+  const userId = record?.oauthUserId || record?.enrolledBy;
+  if (typeof record?.oauthGrantId === "string" && /^[A-Za-z0-9_-]{16}$/.test(record.oauthGrantId) &&
+      isAllowedGithubUser(env, userId)) {
+    const key = `grant:${userId}:${record.oauthGrantId}`;
+    const grant = await readOauthGrant(env, key);
+    if (grant && grantMatchesDevice(grant, env.RELAY_ORIGIN, device)) {
+      return { key, grant, userId: String(userId), grantId: String(record.oauthGrantId) };
+    }
+  }
+  return null;
+}
+
+async function findLegacyDeviceGrants(env, device, record) {
+  const userId = record?.enrolledBy;
+  if (!env.OAUTH_KV || !isAllowedGithubUser(env, userId)) return [];
+  const prefix = `grant:${userId}:`;
+  const keys = [];
+  try {
+    let cursor;
+    for (let page = 0; page < 2 && keys.length < 40; page++) {
+      const listed = await env.OAUTH_KV.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+      for (const item of listed.keys || []) keys.push(item.name);
+      if (listed.list_complete || !listed.cursor) break;
+      cursor = listed.cursor;
+    }
+  } catch { return []; }
+
+  const found = [];
+  for (const key of keys.slice(0, 40)) {
+    const grant = await readOauthGrant(env, key);
+    if (grant && grantMatchesDevice(grant, env.RELAY_ORIGIN, device)) {
+      const parts = key.split(":");
+      found.push({ key, grant, userId: parts[1], grantId: parts[2] });
+    }
+  }
+  found.sort((a, b) => (b.grant.expiresAt || 0) - (a.grant.expiresAt || 0));
+  return found;
+}
+
+async function createEnrollmentToken(relay, device, createdBy) {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  const expiresAt = Date.now() + enrollmentTtlMs;
+  const created = await relay("/enrollment/create", {
+    tokenHash: await sha256Hex(token), device, createdBy: String(createdBy), expiresAt,
+  });
+  if (!created.ok) return null;
+  return { token, device, expiresAt };
 }
 
 export async function handleAdminRequest(request, env, deps) {
@@ -316,20 +404,90 @@ export async function handleAdminRequest(request, env, deps) {
     try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
     const device = String(body?.device ?? "");
     if (!devicePattern.test(device)) return json({ error: "invalid_device" }, 400);
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    const enrollmentToken = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-    const expiresAt = Date.now() + enrollmentTtlMs;
-    const created = await relay("/enrollment/create", {
-      tokenHash: await sha256Hex(enrollmentToken), device,
-      createdBy: String(tokenInfo.userId), expiresAt,
-    });
-    if (!created.ok) return json({ error: "could_not_create_enrollment" }, 503);
-    return json({ token: enrollmentToken, device, expiresAt });
+    const minted = await createEnrollmentToken(relay, device, tokenInfo.userId);
+    if (!minted) return json({ error: "could_not_create_enrollment" }, 503);
+    return json(minted);
   }
   if (request.method === "GET" && url.pathname === "/admin/devices") {
     const result = await relay("/devices/list-managed", {});
-    return new Response(await result.text(), { status: result.status,
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+    if (!result.ok) return result;
+    const data = await result.json().catch(() => ({ devices: [] }));
+    const devices = [];
+    for (const device of Array.isArray(data.devices) ? data.devices : []) {
+      let sessionExpiresAt = null;
+      if (device?.active) {
+        const current = device?.oauthGrantId ? await currentDeviceGrant(env, device.name, device) : null;
+        if (current?.grant?.expiresAt * 1000 > Date.now()) {
+          sessionExpiresAt = current.grant.expiresAt * 1000;
+        } else if (!device?.oauthGrantId) {
+          const legacy = await findLegacyDeviceGrants(env, device.name, device);
+          if (legacy.length) sessionExpiresAt = legacy[0].grant.expiresAt * 1000;
+        }
+      }
+      const publicDevice = { ...(device || {}) };
+      delete publicDevice.oauthGrantId;
+      delete publicDevice.oauthUserId;
+      devices.push({ ...publicDevice, sessionExpiresAt });
+    }
+    return json({ devices });
+  }
+  if (request.method === "POST" && url.pathname === "/admin/devices/extend") {
+    const raw = await request.text();
+    if (raw.length > 2048) return json({ error: "invalid_request" }, 400);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
+    const device = String(body?.device ?? "");
+    if (!devicePattern.test(device)) return json({ error: "invalid_device" }, 400);
+
+    const lookup = await relay("/devices/get", { device });
+    if (!lookup.ok) return json({ error: "device_lookup_failed" }, 503);
+    const { record } = await lookup.json().catch(() => ({ record: null }));
+    if (!record) return json({ error: "not_found" }, 404);
+    if (record.active !== true) return json({ error: "device_revoked" }, 403);
+
+    const now = Date.now();
+    let candidates = [];
+    const current = await currentDeviceGrant(env, device, record);
+    if (current) candidates = [current];
+    else candidates = (await findLegacyDeviceGrants(env, device, record)).filter(item => item.grant?.expiresAt * 1000 > now);
+
+    const expiresAtSec = Math.floor(now / 1000) + hostSessionTtlSeconds;
+    const minExpiration = Math.floor(now / 1000) + 90;
+    const kvExpiration = Math.max(expiresAtSec, minExpiration);
+    let extendedGrants = 0;
+    let extendedRef = null;
+    for (const candidate of candidates) {
+      // Re-read right before writing so we never overwrite a newer refresh token id.
+      const fresh = await readOauthGrant(env, candidate.key);
+      if (!fresh || !grantMatchesDevice(fresh, env.RELAY_ORIGIN, device) || fresh.expiresAt * 1000 <= Date.now()) {
+        continue;
+      }
+      const updated = { ...fresh, expiresAt: kvExpiration };
+      const metadata = { clientId: fresh.clientId };
+      if (fresh.resource !== undefined) metadata.resource = fresh.resource;
+      await env.OAUTH_KV.put(candidate.key, JSON.stringify(updated), { expiration: kvExpiration, metadata });
+      extendedGrants++;
+      extendedRef = { ...candidate, grant: updated };
+    }
+
+    if (extendedGrants > 0) {
+      const sessionExpiresAt = extendedRef.grant.expiresAt * 1000;
+      if (record.enrollmentId && (record.oauthGrantId !== extendedRef.grantId || record.oauthUserId !== extendedRef.userId)) {
+        try {
+          await relay("/enrollment/attach-grant", {
+            device, enrollmentId: record.enrollmentId,
+            userId: extendedRef.userId, grantId: extendedRef.grantId,
+          });
+        } catch { /* display-only cache; next list falls back safely */ }
+      }
+      return json({ ok: true, device, extendedGrants, sessionExpiresAt, expiresAt: sessionExpiresAt });
+    }
+
+    // Session grant is already gone/expired in KV, so the host client also lost its
+    // refresh token. Issue a fresh one-time enrollment token for that device name.
+    const minted = await createEnrollmentToken(relay, device, tokenInfo.userId);
+    if (!minted) return json({ error: "could_not_create_enrollment" }, 503);
+    return json({ ok: true, device, extendedGrants: 0, sessionExpiresAt: null, ...minted });
   }
   if (request.method === "POST" && url.pathname === "/admin/devices/revoke") {
     const raw = await request.text();

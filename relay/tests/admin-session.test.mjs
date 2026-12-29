@@ -70,6 +70,9 @@ function makeBackend() {
     revoked: [],
     nextId: 2,
     meStatus: 200,
+    devices: [{ name: 'laptop', active: true, enrolledAt: Date.now(), lastSeen: Date.now(), sessionExpiresAt: Date.now() + 3600_000 }],
+    extendQueue: [],
+    extendCalls: [],
   };
 
   function json(body, status = 200) {
@@ -125,7 +128,16 @@ function makeBackend() {
       if (path === '/admin/me') {
         return json({ id: '112188845', login: 'davlug3', name: 'Dav Lug' });
       }
-      if (path === '/admin/devices') return json({ devices: [{ name: 'laptop', active: true, enrolledAt: Date.now() }] });
+      if (path === '/admin/devices') return json({ devices: state.devices });
+    }
+    if (path === '/admin/devices/extend' && method === 'POST') {
+      if (!state.validAccess.has(auth)) return json({ error: 'unauthorized' }, 401);
+      const body = JSON.parse(bodyText);
+      state.extendCalls.push(body);
+      const next = state.extendQueue.length
+        ? state.extendQueue.shift()
+        : { ok: true, device: body.device, extendedGrants: 1, sessionExpiresAt: Date.now() + 30 * 86400_000, expiresAt: Date.now() + 30 * 86400_000 };
+      return json(next);
     }
     if (path === '/admin/enrollments') {
       if (!state.validAccess.has(auth)) return json({ error: 'unauthorized' }, 401);
@@ -306,6 +318,63 @@ test('sign out clears localStorage, revokes refresh token on server, and stays s
   await flush();
   assert.equal(reloaded.ids.controls.hidden, true);
   assert.equal(reloaded.ids['sign-in'].hidden, false);
+});
+
+function findButton(el, label) {
+  if (el.tagName === 'button' && el.textContent === label) return el;
+  for (const child of el.children) {
+    const found = findButton(child, label);
+    if (found) return found;
+  }
+  return null;
+}
+
+test('dashboard Extend session extends a live device session in place without showing a token', async () => {
+  const { state, fetchMock } = makeBackend();
+  const localStorage = makeStorage({
+    [STORAGE_KEY]: JSON.stringify({ client_id: 'client-admin-1', access_token: 'at-1', refresh_token: 'rt-1', expires_at: Date.now() + 3600_000 }),
+  });
+
+  const page = loadPage({ localStorage, sessionStorage: makeStorage(), search: '' }, fetchMock);
+  await flush();
+
+  const extendBtn = findButton(page.ids.devices, 'Extend session');
+  assert.ok(extendBtn, 'active device row renders an Extend session button');
+  assert.ok(textOf(page.ids.devices).includes('Session expires'), 'device row shows session expiry');
+
+  state.extendQueue.push({ ok: true, device: 'laptop', extendedGrants: 1, sessionExpiresAt: Date.now() + 30 * 86400_000, expiresAt: Date.now() + 30 * 86400_000 });
+  await extendBtn.onclick();
+  await flush();
+
+  assert.deepEqual(state.extendCalls, [{ device: 'laptop' }]);
+  assert.match(page.ids.state.textContent, /Extended session for laptop until/);
+  assert.match(page.ids.state.textContent, /no restart or new token needed/);
+  assert.equal(page.ids['token-panel'].hidden, true, 'token panel stays hidden when session was extended in place');
+});
+
+test('dashboard Extend session shows fresh one-line token when previous session already expired', async () => {
+  const { state, fetchMock } = makeBackend();
+  const localStorage = makeStorage({
+    [STORAGE_KEY]: JSON.stringify({ client_id: 'client-admin-1', access_token: 'at-1', refresh_token: 'rt-1', expires_at: Date.now() + 3600_000 }),
+  });
+
+  const page = loadPage({ localStorage, sessionStorage: makeStorage(), search: '' }, fetchMock);
+  await flush();
+  const extendBtn = findButton(page.ids.devices, 'Extend session');
+  assert.ok(extendBtn);
+
+  state.extendQueue.push({
+    ok: true, device: 'laptop', extendedGrants: 0, sessionExpiresAt: null,
+    token: 'K'.repeat(43), expiresAt: Date.now() + 300_000,
+  });
+  await extendBtn.onclick();
+  await flush();
+
+  assert.equal(page.ids['token-panel'].hidden, false, 'token panel shown for re-enrollment token');
+  assert.equal(page.ids.token.value, 'K'.repeat(43));
+  assert.ok(page.ids['one-liner'].value.includes('LOCAL_COMMANDER_KEY="' + 'K'.repeat(43) + '"'));
+  assert.match(page.ids['one-liner'].value, /--device laptop /);
+  assert.match(page.ids.state.textContent, /previous session for laptop had already expired/);
 });
 
 test('allowlist removal (403 on /admin/me) discards stored session', async () => {
