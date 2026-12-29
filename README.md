@@ -8,25 +8,55 @@ commands, check Git status, monitor background jobs, and view authorized image p
 
 ## Quick start
 
-Run this on the machine you want to connect. Start the client from your project
-directory.
+You need Python 3 and a machine that can make outbound HTTPS connections. Run
+these steps on the machine you want ChatGPT to control. Start the client from
+the project directory you want it to use as its workspace.
+
+1. Install the client:
+
+   ```bash
+   curl -fsSL https://local-commander.davlug3.workers.dev/install | bash
+   ```
+
+2. Start the client. Replace `laptop` with a unique device name (lowercase
+   letters, numbers, and hyphens):
+
+   ```bash
+   python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
+     --device laptop --headless https://local-commander.davlug3.workers.dev
+   ```
+
+3. Open the sign-in URL printed in the terminal on a browser, sign in with the
+   authorized GitHub account, and approve the connection. Enter the
+   `LOCAL_COMMANDER_KEY` when prompted, then enter the six-digit pairing code
+   shown by the browser. Keep the client running.
+
+4. In ChatGPT, add the relay as a custom MCP server using the HTTPS URL
+   `https://local-commander.davlug3.workers.dev/mcp` and OAuth. See
+   [ChatGPT setup](relay/README.md#3-connect-chatgpt). Ask ChatGPT to list your
+   devices and select `laptop`.
+
+The `LOCAL_COMMANDER_KEY` must match the secret configured on the relay. Keep
+it private. The pairing code is short-lived and can only be redeemed once. If
+pairing expires, restart the client to generate a new code. The client stores
+its refresh token locally for subsequent runs.
+
+Shell execution is disabled unless you start the client with `--allow-shell`.
+To enable it, stop the client and restart with these flags added:
 
 ```bash
-curl -fSsL https://local-commander.davlug3.workers.dev/install | bash
-
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
-  --headless https://local-commander.davlug3.workers.dev
+  --device laptop --headless --allow-shell \
+  https://local-commander.davlug3.workers.dev
 ```
 
-1. Open the sign-in link, then enter the six-digit code in the terminal.
-2. Keep the client running. In ChatGPT, connect the relay’s `/mcp` endpoint
-   using OAuth. [ChatGPT setup](relay/README.md#3-connect-chatgpt)
-3. Ask ChatGPT to list your devices, then choose the device printed by the client.
+For session-wide approval, also add `--approve-all-session`; the client asks
+you to confirm once in the terminal. Without that option, shell commands
+require local approval according to each request's permission mode. Stop the
+client to disconnect the device and end its session-wide approval.
 
-Omit `--allow-shell` to disable shell access. Use `--device NAME` to override
-the hostname and `--approve-all-session` to confirm shell access once at startup.
-[Shell approval options](relay/README.md#shell-approval-modes)
-Shell commands support up to 65,536 characters per request.
+Use `--device NAME` to choose a stable device name. Shell commands support up
+to 65,536 characters per request.
 
 ## Image previews
 
@@ -36,7 +66,7 @@ image-directory permissions:
 
 ```bash
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
-  --allow-shell --image-root "$HOME/ai-animation-studio/output" \
+  --image-root "$HOME/ai-animation-studio/output" \
   https://local-commander.davlug3.workers.dev
 ```
 
@@ -52,10 +82,13 @@ and original-resolution fidelity are not preserved.
 [Open in Colab](https://colab.research.google.com/github/davlug3/local-commander/blob/main/local-commander-colab.ipynb)
 or use the [Google Drive copy](https://drive.google.com/file/d/1KcCfd8xZ0k4UfdZabeIBjgjygVEzqX7w/view).
 
-Run **Connect Local Commander**, sign in, enter the pairing code, and leave the
-cell running. Select device `colab` in ChatGPT. The notebook installs the latest
-revision from `main` and enables session shell access by default. Uncheck
-**ENABLE_SHELL_FOR_SESSION** to disable it.
+Run **Connect Local Commander**, open the sign-in link it prints, sign in with
+the authorized GitHub account, and paste the one-time pairing code into the
+notebook prompt. The prompt hides the code as you enter it. Select device
+`colab` in ChatGPT. The notebook installs the latest revision from `main`.
+Session-wide shell access is enabled by default in the notebook; uncheck
+**ENABLE_SHELL_FOR_SESSION** for a read-only session. Colab runtimes are
+ephemeral, so pair again whenever a runtime restarts.
 
 ## Android with Termux
 
