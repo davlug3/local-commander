@@ -110,8 +110,7 @@ class HeadlessKeyPrecedenceTests(unittest.TestCase):
                 return "url"
 
             def reject(*_args, **_kwargs):
-                with HTTPError("https://relay.example/headless/authorize", 403, "Forbidden", {}, io.BytesIO(b"{}")) as error:
-                    raise error
+                raise HTTPError("https://relay.example/headless/authorize", 403, "Forbidden", {}, io.BytesIO(b"{}"))
 
             with patch.object(oauth, "prepare_sign_in", side_effect=prepare), \
                  patch.object(oauth, "post", side_effect=reject):
@@ -121,6 +120,41 @@ class HeadlessKeyPrecedenceTests(unittest.TestCase):
             self.assertIn("LOCAL_COMMANDER_KEY", str(ctx.exception))
 
         self.run_with_env({"LOCAL_COMMANDER_KEY": "K" * 43}, check)
+
+    def test_specific_server_error_codes_produce_actionable_messages(self):
+        cases = [
+            (403, {"error": "device_mismatch", "expectedDevice": "laptop"},
+             ["minted for device 'laptop'", "not 'colab'", "--device laptop", "not consumed"]),
+            (403, {"error": "token_expired"},
+             ["expired", "5 minutes", "/admin"]),
+            (403, {"error": "token_already_used"},
+             ["already used", "unset LOCAL_COMMANDER_KEY", "/admin"]),
+            (403, {"error": "unknown_token"},
+             ["not recognized", "LOCAL_COMMANDER_KEY", "/admin"]),
+            (400, {"error": "invalid_request"},
+             ["HTTP 400 invalid_request", "/install"]),
+        ]
+
+        for status, body, expected_parts in cases:
+            with self.subTest(code=body["error"]):
+                def check(oauth, status=status, body=body, expected_parts=expected_parts):
+                    def prepare(*_args):
+                        oauth.client_id = "client-1"
+                        return "url"
+
+                    def reject(*_args, **_kwargs):
+                        payload = json.dumps(body).encode()
+                        raise HTTPError("https://relay.example/headless/authorize", status, "Error", {}, io.BytesIO(payload))
+
+                    with patch.object(oauth, "prepare_sign_in", side_effect=prepare), \
+                         patch.object(oauth, "post", side_effect=reject):
+                        with self.assertRaises(ValueError) as ctx:
+                            oauth.sign_in()
+                    message = str(ctx.exception)
+                    for part in expected_parts:
+                        self.assertIn(part, message)
+
+                self.run_with_env({"LOCAL_COMMANDER_KEY": "K" * 43}, check)
 
 
 class HeadlessShellTests(unittest.TestCase):

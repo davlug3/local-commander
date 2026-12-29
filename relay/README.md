@@ -271,14 +271,25 @@ a short-lived, one-time enrollment token in the admin console at `/admin`.
 2. Enter the exact device name that the client will use (e.g. `colab`) and
    click **Generate token**. The token is shown once, expires after five
    minutes, and can be redeemed once.
-3. Set the token as `LOCAL_COMMANDER_KEY` in the client environment and start:
+3. Run a **single-line setup command** on the target machine that downloads the
+   installer, sets `LOCAL_COMMANDER_KEY`, and starts the client. `/admin` shows a
+   copyable one-liner with the token filled in after you click **Generate token**.
+   History-safe prompt version (replace `DEVICE_NAME` and `YOUR_RELAY_ORIGIN`):
 
    ```bash
-   read -rsp "Token: " LOCAL_COMMANDER_KEY && echo
-   LOCAL_COMMANDER_KEY="$LOCAL_COMMANDER_KEY" python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
-     --headless --device DEVICE_NAME https://YOUR_RELAY_ORIGIN
-   unset LOCAL_COMMANDER_KEY
+   read -rsp "Token: " LOCAL_COMMANDER_KEY && echo && curl -fsSL https://YOUR_RELAY_ORIGIN/install | bash && LOCAL_COMMANDER_KEY="$LOCAL_COMMANDER_KEY" python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" --headless --device DEVICE_NAME https://YOUR_RELAY_ORIGIN; unset LOCAL_COMMANDER_KEY
    ```
+
+   Or inline-token version (saved in shell history):
+
+   ```bash
+   curl -fsSL https://YOUR_RELAY_ORIGIN/install | bash && LOCAL_COMMANDER_KEY="PASTE_TOKEN_HERE" python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" --headless --device DEVICE_NAME https://YOUR_RELAY_ORIGIN
+   ```
+
+   For an already-installed client you can skip `curl ... | bash &&` and pass
+   `LOCAL_COMMANDER_KEY` straight to `python3`. If sign-in fails, the client now
+   reports the exact relay reason (`device_mismatch`, `token_expired`,
+   `token_already_used`, or `unknown_token`).
 
 4. Store the token in a secret manager or Colab Secrets. Do not put it in source
    control, shell history, notebook output, or logs.

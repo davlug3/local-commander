@@ -50,6 +50,9 @@ test('enrollment token is device-bound, records creator, and can only be redeeme
   await call(relay, '/enrollment/create', {tokenHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()+60_000});
   const wrongDevice = await call(relay, '/enrollment/redeem', {tokenHash, device:'laptop', enrollmentId});
   assert.equal(wrongDevice.status, 403);
+  const mismatchBody = await wrongDevice.json();
+  assert.equal(mismatchBody.error, 'device_mismatch');
+  assert.equal(mismatchBody.expectedDevice, 'colab');
   const redeemed = await call(relay, '/enrollment/redeem', {tokenHash, device:'colab', enrollmentId});
   assert.equal(redeemed.status, 200);
   const body = await redeemed.json();
@@ -57,16 +60,24 @@ test('enrollment token is device-bound, records creator, and can only be redeeme
   assert.equal(body.createdBy, '112188845');
   const replay = await call(relay, '/enrollment/redeem', {tokenHash, device:'colab', enrollmentId});
   assert.equal(replay.status, 403);
+  assert.equal((await replay.json()).error, 'token_already_used');
+  const missing = await call(relay, '/enrollment/redeem', {tokenHash:'f'.repeat(64), device:'colab', enrollmentId});
+  assert.equal(missing.status, 403);
+  assert.equal((await missing.json()).error, 'unknown_token');
   assert.equal((await values.get('managed-device:colab')).active, true);
 });
 
 test('expired enrollment token cannot be redeemed and create rejects missing creator', async () => {
-  const {relay} = fixture();
+  const {relay, values} = fixture();
   const tokenHash = 'b'.repeat(64);
   const enrollmentId = '22222222-2222-4222-8222-222222222222';
-  await call(relay, '/enrollment/create', {tokenHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()-1});
+  const rejected = await call(relay, '/enrollment/create', {tokenHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()-1});
+  assert.equal(rejected.status, 400);
+  await call(relay, '/enrollment/create', {tokenHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()+60_000});
+  values.set('enrollment:' + tokenHash, {...values.get('enrollment:' + tokenHash), expiresAt:Date.now()-1000});
   const response = await call(relay, '/enrollment/redeem', {tokenHash, device:'colab', enrollmentId});
   assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, 'token_expired');
   const missingCreator = await call(relay, '/enrollment/create', {tokenHash:'c'.repeat(64), device:'colab', expiresAt:Date.now()+60_000});
   assert.equal(missingCreator.status, 400);
 });

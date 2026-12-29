@@ -22,35 +22,36 @@ You need Python 3 and a machine that can make outbound HTTPS connections. Run
 these steps on the machine you want ChatGPT to control. Start the client from
 the project directory you want it to use as its workspace.
 
-1. Install the client:
-
-   ```bash
-   curl -fsSL https://local-commander.davlug3.workers.dev/install | bash
-   ```
-
-2. Open `https://local-commander.davlug3.workers.dev/admin` in your browser,
+1. Open `https://local-commander.davlug3.workers.dev/admin` in your browser,
    click **Sign in**, then **Sign in with GitHub** using an allowlisted GitHub
    account (numeric user ID in
    [`GH_ACCOUNT_ID`](relay/README.md#1-deploy-the-relay)). Enter a device name
    such as `laptop` (1–32 lowercase letters, digits, and hyphens), and click
-   **Generate token**.
+   **Generate token**. The page gives you **Copy token** and a **Copy one-line
+   command** button with the full install + token + launch command filled in.
 
-3. Set the token as `LOCAL_COMMANDER_KEY` in the client's environment and start
-   it in headless mode with the exact same device name. Using `read -s` keeps
-   the token out of shell history:
+2. **Run one single-line command** on the machine you want ChatGPT to control
+   (start it from the project directory you want as the workspace). Either copy
+   the one-line command straight from `/admin`, or run this history-safe version
+   and paste the token when prompted:
 
    ```bash
-   read -rsp "Token: " LOCAL_COMMANDER_KEY && echo
-   export LOCAL_COMMANDER_KEY
-   python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
-     --device laptop --headless https://local-commander.davlug3.workers.dev
-   unset LOCAL_COMMANDER_KEY
+   read -rsp "Token: " LOCAL_COMMANDER_KEY && echo && curl -fsSL https://local-commander.davlug3.workers.dev/install | bash && LOCAL_COMMANDER_KEY="$LOCAL_COMMANDER_KEY" python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" --headless --device laptop https://local-commander.davlug3.workers.dev; unset LOCAL_COMMANDER_KEY
    ```
 
-   Keep the client running. Once it prints **Signed in. Polling for tools**,
-   open a new terminal or subshell to run other commands.
+   Or set the token inline directly (note: inline values are saved in shell history):
 
-4. In ChatGPT, add the relay as a custom MCP server using the HTTPS URL
+   ```bash
+   curl -fsSL https://local-commander.davlug3.workers.dev/install | bash && LOCAL_COMMANDER_KEY="PASTE_TOKEN_HERE" python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" --headless --device laptop https://local-commander.davlug3.workers.dev
+   ```
+
+   The device name after `--device` must match the name you entered in `/admin`.
+   Keep the client running. Once it prints **Signed in. Polling for tools**,
+   open a new terminal or subshell to run other commands. (`/install` itself is
+   just a `302` redirect to `raw.githubusercontent.com/.../main/install.sh` —
+   `curl -L`/`curl -fsSL` follows it automatically.)
+
+3. In ChatGPT, add the relay as a custom MCP server using the HTTPS URL
    `https://local-commander.davlug3.workers.dev/mcp` and OAuth. See
    [ChatGPT setup](relay/README.md#3-connect-chatgpt). Sign in with an
    allowlisted GitHub account, ask ChatGPT to list your devices, and select

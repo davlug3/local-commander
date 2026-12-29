@@ -226,7 +226,17 @@ export async function handleHeadlessAuthorize(provider, raw, env, relay) {
   } catch {
     return json({ error: "temporarily_unavailable" }, 503);
   }
-  if (!redeemed.ok) return json({ error: "invalid_or_expired_enrollment" }, 403);
+  if (!redeemed.ok) {
+    let failure = null;
+    try { failure = await redeemed.json(); } catch {}
+    const known = ["unknown_token", "token_already_used", "token_expired", "device_mismatch"];
+    const code = known.includes(failure?.error) ? failure.error : "invalid_or_expired_enrollment";
+    const body = { error: code };
+    if (code === "device_mismatch" && typeof failure?.expectedDevice === "string" && devicePattern.test(failure.expectedDevice)) {
+      body.expectedDevice = failure.expectedDevice;
+    }
+    return json(body, 403);
+  }
   try { grant = await redeemed.json(); } catch { return json({ error: "authorization_failed" }, 400); }
 
   // The one-time token is already consumed here. If grant creation fails below,

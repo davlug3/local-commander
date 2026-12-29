@@ -168,12 +168,51 @@ class OAuth:
                     "enrollment_token": enrollment_key,
                 })
             except HTTPError as error:
-                if error.code in (400, 401, 403, 413):
+                if error.code not in (400, 401, 403, 413):
+                    raise
+                detail_code = ""
+                expected_device = ""
+                try:
+                    payload = json.loads(error.read(4096).decode("utf-8", "replace"))
+                    if isinstance(payload, dict):
+                        detail_code = str(payload.get("error") or "")
+                        expected_device = str(payload.get("expectedDevice") or "")
+                except (ValueError, OSError):
+                    pass
+                finally:
+                    error.close()
+                if detail_code == "device_mismatch" and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", expected_device):
                     raise ValueError(
-                        "LOCAL_COMMANDER_KEY is invalid, expired, already used, or for a different device name. "
-                        "Mint a fresh token in /admin."
+                        f"This token was minted for device '{expected_device}', not '{self.device}'. "
+                        f"The token was not consumed — re-run with --device {expected_device} "
+                        f"(or mint a new token in /admin for '{self.device}')."
                     ) from None
-                raise
+                if detail_code == "token_expired":
+                    raise ValueError(
+                        "LOCAL_COMMANDER_KEY expired (tokens last 5 minutes). "
+                        f"Mint a fresh token in /admin for device '{self.device}' and run within 5 minutes."
+                    ) from None
+                if detail_code == "token_already_used":
+                    raise ValueError(
+                        "LOCAL_COMMANDER_KEY was already used (one-time token). "
+                        "If this device is already enrolled, unset LOCAL_COMMANDER_KEY to reuse its saved session; "
+                        f"otherwise mint a fresh token in /admin for '{self.device}'."
+                    ) from None
+                if detail_code == "unknown_token":
+                    raise ValueError(
+                        "LOCAL_COMMANDER_KEY is not recognized (wrong/incomplete token, or replaced by a newer token). "
+                        f"Mint a fresh token in /admin for device '{self.device}' and copy it immediately."
+                    ) from None
+                if error.code == 400:
+                    raise ValueError(
+                        f"Relay rejected headless authorization (HTTP 400 {detail_code or 'invalid_request'}), "
+                        "not necessarily the token. Reinstall with /install to update the client; "
+                        "if grant creation failed the token is consumed — mint a fresh one in /admin."
+                    ) from None
+                raise ValueError(
+                    f"LOCAL_COMMANDER_KEY was rejected (HTTP {error.code}{' ' + detail_code if detail_code else ''}). "
+                    f"Mint a fresh token in /admin for device '{self.device}'."
+                ) from None
             if result.get("state") != state or not result.get("code"):
                 raise ValueError("Headless authorization returned an invalid response.")
             tokens = self.exchange_code(redirect, result["code"], verifier)

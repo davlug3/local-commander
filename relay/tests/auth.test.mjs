@@ -148,6 +148,29 @@ test('headless authorize redeems token before creating grant and never writes gr
   assert.equal(typeof provider.calls[0].props.enrollmentId, 'string');
 });
 
+test('headless authorize forwards safe token rejection reasons and expected device', async () => {
+  const provider = fakeProvider();
+  for (const code of ['unknown_token', 'token_already_used', 'token_expired']) {
+    const res = await handleHeadlessAuthorize(provider, headlessBody(), BASE_ENV, async () =>
+      Response.json({error: code}, {status: 403}));
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), {error: code});
+  }
+  const mismatch = await handleHeadlessAuthorize(provider, headlessBody(), BASE_ENV, async () =>
+    Response.json({error: 'device_mismatch', expectedDevice: 'laptop'}, {status: 403}));
+  assert.equal(mismatch.status, 403);
+  assert.deepEqual(await mismatch.json(), {error: 'device_mismatch', expectedDevice: 'laptop'});
+
+  const badExpected = await handleHeadlessAuthorize(provider, headlessBody(), BASE_ENV, async () =>
+    Response.json({error: 'device_mismatch', expectedDevice: 'BAD DEVICE!!'}, {status: 403}));
+  assert.deepEqual(await badExpected.json(), {error: 'device_mismatch'});
+
+  const unexpected = await handleHeadlessAuthorize(provider, headlessBody(), BASE_ENV, async () =>
+    Response.json({error: 'internal_detail', secret: 'x'}, {status: 403}));
+  assert.deepEqual(await unexpected.json(), {error: 'invalid_or_expired_enrollment'});
+  assert.equal(provider.calls.length, 0);
+});
+
 test('headless authorize rejects invalid tokens, empty allowlist, and non-host callbacks', async () => {
   const provider = fakeProvider();
   const neverRelay = async () => { throw new Error('relay should not be called'); };
