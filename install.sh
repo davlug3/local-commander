@@ -130,7 +130,7 @@ if __name__ == "__main__":
     main()
 LOCAL_COMMANDER_PYTHON
     cat > "$staging/connect.py" <<'LOCAL_COMMANDER_CONNECT'
-"""Sign in through the browser, then run the built-in Local Commander tools."""
+"""Sign in through the browser or a one-time headless token, then run Local Commander tools."""
 
 import argparse
 import base64
@@ -262,37 +262,50 @@ class OAuth:
             pass
 
     def sign_in(self):
-        if self.headless and self.force_reauth:
-            self.clear_tokens()
-        if self.headless and not self.force_reauth:
-            cached = self.load_tokens()
-            if cached:
-                try:
-                    return self.refresh(cached)
-                except HTTPError as error:
-                    if error.code not in (400, 401, 403):
-                        raise
+        enrollment_key = os.environ.get("LOCAL_COMMANDER_KEY", "").strip()
+        if self.headless:
+            if enrollment_key:
+                if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", enrollment_key):
+                    raise ValueError("LOCAL_COMMANDER_KEY must be a token generated in the relay /admin page.")
+            else:
+                if self.force_reauth:
                     self.clear_tokens()
+                cached = self.load_tokens()
+                if cached:
+                    try:
+                        return self.refresh(cached)
+                    except HTTPError as error:
+                        if error.code not in (400, 401, 403):
+                            raise
+                        self.clear_tokens()
+                raise ValueError("Set LOCAL_COMMANDER_KEY to a token generated in the relay /admin page (or run once with it to cache a session).")
+        elif self.force_reauth:
+            self.clear_tokens()
         state = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
         if self.headless:
-            enrollment_token = os.environ.get("HEADLESS_ENROLLMENT_TOKEN")
-            if not enrollment_token or not 32 <= len(enrollment_token) <= 128:
-                raise ValueError("Set HEADLESS_ENROLLMENT_TOKEN from a token generated in the relay admin page.")
             redirect = f"{self.origin}/headless/{self.device}"
-            login = self.prepare_sign_in(redirect, state, challenge)
-            result = self.post("/headless/authorize", {
-                "client_id": self.client_id,
-                "redirect_uri": redirect,
-                "resource": self.resource,
-                "response_type": "code",
-                "scope": "host:connect",
-                "state": state,
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "enrollment_token": enrollment_token,
-            })
+            self.prepare_sign_in(redirect, state, challenge)
+            try:
+                result = self.post("/headless/authorize", {
+                    "client_id": self.client_id,
+                    "redirect_uri": redirect,
+                    "resource": self.resource,
+                    "response_type": "code",
+                    "scope": "host:connect",
+                    "state": state,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "enrollment_token": enrollment_key,
+                })
+            except HTTPError as error:
+                if error.code in (400, 401, 403, 413):
+                    raise ValueError(
+                        "LOCAL_COMMANDER_KEY is invalid, expired, already used, or for a different device name. "
+                        "Mint a fresh token in /admin."
+                    ) from None
+                raise
             if result.get("state") != state or not result.get("code"):
                 raise ValueError("Headless authorization returned an invalid response.")
             tokens = self.exchange_code(redirect, result["code"], verifier)
@@ -749,8 +762,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relay", help="Origin of your Cloudflare Worker")
     parser.add_argument("--device", help="Unique device name (defaults to the computer hostname)")
-    parser.add_argument("--headless", action="store_true", help="Sign in using a one-time enrollment token without a browser")
-    parser.add_argument("--reauth", action="store_true", help="Discard the saved headless session and use a new enrollment token")
+    parser.add_argument("--headless", action="store_true", help="Sign in using a one-time enrollment token without a browser and enable session shell non-interactively")
+    parser.add_argument("--reauth", action="store_true", help="Discard the saved headless session before signing in")
     parser.add_argument("--image-root", action="append", default=[], help="Explicitly authorize image reads beneath this directory (repeatable)")
     args = parser.parse_args()
     try:
@@ -768,7 +781,9 @@ def main():
         parser.error("Provide an HTTPS origin with no path.")
     origin = f"https://{url.netloc.lower()}"
     oauth = OAuth(origin, args.device, args.headless, args.reauth)
-    if not confirm_session_shell(origin):
+    if args.headless:
+        terminal_message("Headless shell enabled", "Session-wide shell commands are pre-authorized by headless enrollment.", color="33")
+    elif not confirm_session_shell(origin):
         sys.exit("Session-wide shell access was not approved.")
     tokens = oauth.sign_in()
     terminal_message("Signed in. Polling for tools", f"Relay: {origin}", f"Device: {args.device}",
@@ -810,11 +825,11 @@ def poll(oauth, tokens, args, jobs):
                 except HTTPError as refresh_error:
                     if refresh_error.code in {400, 401, 403}:
                         oauth.clear_tokens()
-                        sys.exit("The saved headless session expired. Generate a new enrollment token and restart with --headless --reauth.")
+                        sys.exit("The saved headless session expired. Mint a new token in /admin and restart with LOCAL_COMMANDER_KEY set.")
                     raise
                 continue
             if error.code == 403:
-                terminal_message("Device access denied", "If the administrator re-enrolled this device, restart with --headless --reauth and a new enrollment token.", color="31")
+                terminal_message("Device access denied", "If the device was revoked or re-enrolled, mint a new token in /admin and restart with LOCAL_COMMANDER_KEY set.", color="31")
                 raise
             if error.code == 404:
                 raise
@@ -829,7 +844,7 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(0)
-    except (ValueError, KeyError, URLError, TimeoutError) as error:
+    except (ValueError, KeyError, OSError) as error:
         sys.exit(f"Local Commander: {error}")
 LOCAL_COMMANDER_CONNECT
     python3 "$staging/connect.py" --help >/dev/null

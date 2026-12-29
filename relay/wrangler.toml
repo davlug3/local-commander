@@ -17,5 +17,8 @@ new_sqlite_classes = ["Relay"]
 
 [vars]
 RELAY_ORIGIN = "https://local-commander.davlug3.workers.dev"
-GITHUB_CLIENT_ID = "Ov23liVz6LlL5rA6QSI2"
-GITHUB_ALLOWED_ACCOUNT = "davlug3"
+GH_CLIENT_ID = "Ov23liVz6LlL5rA6QSI2"
+GH_ACCOUNT_ID = "112188845"
+
+[secrets]
+required = ["GH_CLIENT_SECRET"]

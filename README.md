@@ -3,9 +3,6 @@
 Connect ChatGPT to your Linux, WSL, Termux, or Colab environment. Run shell
 commands, check Git status, monitor background jobs, and view authorized image previews on a selected device.
 
-## SaaS preview
-
-
 ## Quick start
 
 You need Python 3 and a machine that can make outbound HTTPS connections. Run
@@ -18,42 +15,47 @@ the project directory you want it to use as its workspace.
    curl -fsSL https://local-commander.davlug3.workers.dev/install | bash
    ```
 
-2. Start the client. Replace `laptop` with a unique device name (lowercase
-   letters, numbers, and hyphens):
+2. Open `https://local-commander.davlug3.workers.dev/admin` in your browser,
+   sign in with an allowlisted GitHub account (see
+   [`GH_ACCOUNT_ID`](relay/README.md#1-deploy-the-relay)), enter a device
+   name such as `laptop` (1–32 lowercase letters, digits, and hyphens), and
+   click **Generate token**.
+
+3. Set the token as `LOCAL_COMMANDER_KEY` in the client's environment and start
+   it in headless mode with the exact same device name. Using `read -s` keeps
+   the token out of shell history:
 
    ```bash
+   read -rsp "Token: " LOCAL_COMMANDER_KEY && echo
+   export LOCAL_COMMANDER_KEY
    python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
      --device laptop --headless https://local-commander.davlug3.workers.dev
+   unset LOCAL_COMMANDER_KEY
    ```
 
-3. Open the sign-in URL printed in the terminal on a browser, sign in with the
-   authorized GitHub account, and approve the connection. Enter the
-   `LOCAL_COMMANDER_KEY` when prompted, then enter the six-digit pairing code
-   shown by the browser. Keep the client running.
+   Keep the client running. Once it prints **Signed in. Polling for tools**,
+   open a new terminal or subshell to run other commands.
 
 4. In ChatGPT, add the relay as a custom MCP server using the HTTPS URL
    `https://local-commander.davlug3.workers.dev/mcp` and OAuth. See
-   [ChatGPT setup](relay/README.md#3-connect-chatgpt). Ask ChatGPT to list your
-   devices and select `laptop`.
+   [ChatGPT setup](relay/README.md#3-connect-chatgpt). Sign in with an
+   allowlisted GitHub account, ask ChatGPT to list your devices, and select
+   `laptop`.
 
-The `LOCAL_COMMANDER_KEY` must match the secret configured on the relay. Keep
-it private. The pairing code is short-lived and can only be redeemed once. If
-pairing expires, restart the client to generate a new code. The client stores
-its refresh token locally for subsequent runs.
+`LOCAL_COMMANDER_KEY` is the one-time enrollment token from `/admin`, not a
+server secret. It expires after five minutes and can only be used once. The
+client saves its OAuth refresh token under
+`~/.local/share/local-commander/auth/laptop.json` (mode `0600`). Later runs can
+omit `LOCAL_COMMANDER_KEY` to reuse that saved session. If `LOCAL_COMMANDER_KEY`
+is set, it always takes precedence over any cached session. To re-enroll after
+a device is revoked, generate a new token in `/admin` and run with it set (or
+add `--reauth`).
 
-Shell execution is disabled unless you start the client with `--allow-shell`.
-To enable it, stop the client and restart with these flags added:
-
-```bash
-python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
-  --device laptop --headless --allow-shell \
-  https://local-commander.davlug3.workers.dev
-```
-
-For session-wide approval, also add `--approve-all-session`; the client asks
-you to confirm once in the terminal. Without that option, shell commands
-require local approval according to each request's permission mode. Stop the
-client to disconnect the device and end its session-wide approval.
+Shell execution is enabled for the whole session without per-command prompts.
+In `--headless` mode, shell access is pre-authorized by the admin-minted token
+and no terminal prompt is shown. Without `--headless`, the client asks you to
+type `approve all <hex>` in your local terminal before it signs in. Stop the
+client to end its session.
 
 Use `--device NAME` to choose a stable device name. Shell commands support up
 to 65,536 characters per request.
@@ -82,17 +84,19 @@ and original-resolution fidelity are not preserved.
 [Open in Colab](https://colab.research.google.com/github/davlug3/local-commander/blob/main/local-commander-colab.ipynb)
 or use the [Google Drive copy](https://drive.google.com/file/d/1KcCfd8xZ0k4UfdZabeIBjgjygVEzqX7w/view).
 
-Run **Connect Local Commander**, open the sign-in link it prints, sign in with
-the authorized GitHub account, and paste the one-time pairing code into the
-notebook prompt. The prompt hides the code as you enter it. Select device
-`colab` in ChatGPT. The notebook installs the latest revision from `main`.
-Session-wide shell access is enabled by default in the notebook; uncheck
-**ENABLE_SHELL_FOR_SESSION** for a read-only session. Colab runtimes are
-ephemeral, so pair again whenever a runtime restarts.
+Add a Colab Secret named `LOCAL_COMMANDER_KEY` containing a fresh token
+generated in `/admin` for device `colab` (or for the exact `DEVICE` value you
+set in the notebook). Run **Connect Local Commander**. The notebook installs
+the latest revision from `main` and signs in non-interactively. Session-wide
+shell access is enabled by the headless token without an approval-code prompt.
+Select device `colab` in ChatGPT. Colab runtimes are ephemeral, so generate a
+fresh token and update the secret whenever a runtime restarts.
 
 ## Android with Termux
 
 Run `pkg install bash python curl git`, then follow the quick start above.
+If Termux has no browser or you run unattended jobs, use `--headless` with
+`LOCAL_COMMANDER_KEY`.
 
 ## Other setups
 

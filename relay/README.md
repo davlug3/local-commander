@@ -2,67 +2,132 @@
 
 Deploy a Worker in your Cloudflare account. The Worker handles MCP and OAuth.
 The Python client makes outbound HTTPS requests and offers
-`git_status` and `python_version`. It can also run Bash
-commands after a one-time local session confirmation at startup. Shell access
-is always enabled; the workspace defaults to the directory where you launch
-the client.
+`git_status` and `python_version`. It can also run Bash commands for the
+lifetime of the client session, enabled either by a local startup confirmation
+or by headless enrollment with an admin-minted token. The workspace defaults to
+the directory where you launch the client.
 
 ## 1. Deploy the relay
 
-From the repository's `relay/` directory, with Node.js 24 and npm:
+GitHub Actions is the deployment bridge between repository configuration and
+Wrangler. Pushes to `main` that touch `relay/**`, `connect.py`, `server.py`,
+`install.sh`, `tests/**`, or `.github/workflows/deploy-worker.yml` run the Node
+and Python tests and then deploy through Wrangler.
+
+### GitHub Actions source of truth
+
+| GitHub setting | Type | Uploaded to Cloudflare as | Purpose |
+| --- | --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Secret | **Never** (step env only) | Wrangler API authentication (Workers Scripts Edit) |
+| `CLOUDFLARE_ACCOUNT_ID` | Secret | **Never** (step env only) | Cloudflare account selection for Wrangler |
+| `GH_CLIENT_SECRET` | Secret | Worker secret `GH_CLIENT_SECRET` | GitHub OAuth App client secret |
+| `GH_ACCOUNT_ID` | Variable | Plain-text Worker var `GH_ACCOUNT_ID` | Comma-separated allowlisted numeric GitHub user IDs |
+
+All GitHub OAuth and allowlist bindings use the `GH_` prefix end to end (GitHub
+Actions forbids custom variable and secret names starting with `GITHUB_`). The
+same names appear in `wrangler.toml` (`GH_CLIENT_ID`, `GH_ACCOUNT_ID`), in
+`[secrets] required` (`GH_CLIENT_SECRET`), and in `env.GH_CLIENT_ID`,
+`env.GH_CLIENT_SECRET`, `env.GH_ACCOUNT_ID` in Worker code.
+
+`GH_ACCOUNT_ID` is a **GitHub user ID** list (for example `"112188845"` or
+`"112188845,12345678"`), not GitHub login names and not
+`CLOUDFLARE_ACCOUNT_ID`. Numeric IDs are matched against the `profile.id`
+returned by GitHub's `/user` API and are immutable, unlike usernames. Find an
+ID with `curl -s https://api.github.com/users/USERNAME` (the `id` field).
+If `GH_ACCOUNT_ID` is empty or malformed, the workflow fails before deploy
+and the Worker fails closed on all sign-ins.
+
+The workflow passes only this explicit allowlist to Wrangler:
 
 ```bash
+npx wrangler deploy --config wrangler.toml \
+  --var "GH_ACCOUNT_ID:$account_ids" \
+  --secrets-file "$work_dir/secrets.json"
+```
+
+Never bulk-copy GitHub's `secrets` or `vars` context into Worker bindings: that
+would leak `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `GITHUB_TOKEN`
+into the Worker's runtime `env`. Secrets are written to a mode-`0600` JSON file
+under `$RUNNER_TEMP` (JSON avoids dotenv `$VAR` expansion) and deleted on step
+exit.
+
+### Wrangler variable and secret behavior
+
+- `--secrets-file` is **additive**: secrets you omit are **kept**, not deleted.
+  Removing a secret from GitHub later therefore does **not** remove it from the
+  Worker; run `npx wrangler secret delete <NAME>` manually.
+- Plain-text variables are **declarative**: Wrangler 4 defaults `keep_vars` to
+  `false`, so plain-text vars not supplied by `wrangler.toml` `[vars]` or `--var`
+  are deleted on deploy. Setting `GH_ACCOUNT_ID` directly in the Cloudflare
+  dashboard will be overwritten by the next GitHub Actions run. Plain-text vars
+  are visible in the Cloudflare dashboard and Wrangler config; do not store
+  secrets in `GH_ACCOUNT_ID`.
+- `[secrets] required = ["GH_CLIENT_SECRET"]` in `wrangler.toml` ensures a
+  deploy cannot silently drop the OAuth client secret.
+
+### GitHub OAuth App setup
+
+[Register a GitHub OAuth app](https://github.com/settings/applications/new).
+Use your Worker origin as its homepage and `<origin>/github/callback` as its
+authorization callback URL (for the hosted deployment,
+`https://local-commander.davlug3.workers.dev/github/callback`). Set its client
+ID in `[vars]` of `wrangler.toml` as `GH_CLIENT_ID` and store its client
+secret in GitHub Actions `secrets.GH_CLIENT_SECRET`. Set the GitHub variable
+and secret with:
+
+```bash
+gh variable set GH_ACCOUNT_ID --body "112188845"
+gh secret set GH_CLIENT_SECRET
+```
+
+### GitHub Environment and workflow security
+
+The deploy job uses `environment: production`. In **Settings → Environments →
+production**, restrict deployment branches to `main` and optionally add required
+reviewers. If you move `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and
+`GH_CLIENT_SECRET` into this environment's secrets (and `GH_ACCOUNT_ID`
+into its environment variables), they resolve automatically for the deploy job
+and stay hidden from other workflows. The workflow keeps
+`permissions: contents: read`, never runs on pull requests with secrets, and
+pins action references to commit SHAs.
+
+`OWNER_PASSPHRASE` sign-in has been removed: GitHub OAuth restricted to
+`GH_ACCOUNT_ID` is the only interactive sign-in method for `/admin`, MCP
+clients, and browser host pairing. If upgrading an older deployment, delete
+leftover Cloudflare secrets once (additive `--secrets-file` keeps them otherwise):
+
+```bash
+cd relay
+npx wrangler secret delete OWNER_PASSPHRASE
+npx wrangler secret delete HEADLESS_PASSWORD
+npx wrangler secret delete GITHUB_CLIENT_SECRET  # replaced by GH_CLIENT_SECRET (uploaded via --secrets-file)
+npx wrangler secret delete LOCAL_COMMANDER_KEY   # only the old static Wrangler secret; LOCAL_COMMANDER_KEY is a client env var now
+```
+
+Old plain-text vars `GITHUB_CLIENT_ID`, `GITHUB_ALLOWED_ACCOUNT`, and
+`GITHUB_OWNER_ID` are removed automatically by the next deploy because they
+are not declared in `[vars]` or passed via `--var`.
+
+### Manual deployment without GitHub Actions
+
+If you deploy from a workstation instead, Node.js 20+ is required:
+
+```bash
+cd relay
 npm ci
 npx wrangler login
-npx wrangler kv namespace create OAUTH_KV
+npx wrangler kv namespace create OAUTH_KV   # put the ID into wrangler.toml if new
+npx wrangler secret put GH_CLIENT_SECRET
+npx wrangler deploy --var "GH_ACCOUNT_ID:112188845"
 ```
 
-Reuse the namespace ID if you already created it. Copy the ID into `wrangler.toml`. Set `RELAY_ORIGIN` to the exact
-origin of your Worker using your Cloudflare Workers subdomain. Use lowercase
-and omit the trailing slash. If you change the Worker name, update the origin
-to match.
-
-Configure one or both sign-in methods. To keep passphrase sign-in, retain
-your existing `OWNER_PASSPHRASE` secret. For a new installation, generate it
-with `openssl rand -hex 32` and upload it with:
-
-```bash
-npx wrangler secret put OWNER_PASSPHRASE
-```
-
-For GitHub sign-in, [register a GitHub OAuth app](https://github.com/settings/applications/new).
-Use your Worker origin as its homepage and the same origin plus
-`/github/callback` as its authorization callback URL. For the davlug3 deployment,
-the callback is `https://local-commander.davlug3.workers.dev/github/callback`.
-In the `[vars]` section of `wrangler.toml`, set the app client ID and the
-allowed GitHub login. The Worker compares the authenticated GitHub login against
-`GITHUB_ALLOWED_ACCOUNT` on every GitHub sign-in. This variable also identifies
-the owner account attached to headless device enrollments.
-
-```toml
-GITHUB_CLIENT_ID = "YOUR_GITHUB_OAUTH_APP_CLIENT_ID"
-GITHUB_ALLOWED_ACCOUNT = "YOUR_GITHUB_LOGIN"
-```
-
-Upload the app's client secret through Wrangler. The GitHub button appears
-when the client ID and secret are configured.
-
-```bash
-npx wrangler secret put GITHUB_CLIENT_SECRET
-```
-
-Deploy the Worker after configuring your sign-in method:
-
-```bash
-npx wrangler deploy
-```
-
-Use one host client per device name. An idle client polls every five seconds, or
-about 17,280 requests per day.
+Passing `--var` matters even when running manually: without it (and without
+`keep_vars = true`), `wrangler deploy` deletes plain-text vars that only exist
+in the Cloudflare dashboard.
 
 ## 2. Connect the machine
 
-On the computer that should run the tools:
+Interactive browser pairing (GitHub sign-in plus one local terminal confirmation):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/davlug3/local-commander/main/install.sh | bash
@@ -71,11 +136,15 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
   https://YOUR-WORKER.workers.dev
 ```
 
-Replace the placeholder with your Worker origin.
+Replace the placeholder with your Worker origin. The client opens a browser on
+your computer. Choose **Sign in with GitHub**, sign in with an account listed in
+`GH_ACCOUNT_ID`, and return to the terminal. You must also type the
+`approve all <hex>` phrase on the local terminal to enable session-wide shell
+access. Leave the client running. If you used `LOCAL_COMMANDER_INSTALL_DIR`,
+use the path printed by the installer.
 
-The client opens a browser on your computer. Choose **Sign in with GitHub**
-or **Sign in with passphrase**, then return to the terminal. Leave the client running. If you used
-`LOCAL_COMMANDER_INSTALL_DIR`, use the path printed by the installer.
+For unattended hosts (containers, CI runners, remote servers without a browser),
+use [Headless sign-in](#headless-sign-in) instead.
 
 On Android, install the [Termux prerequisites](../README.md#android-with-termux)
 and run the same host-client command from Termux.
@@ -85,51 +154,51 @@ and run the same host-client command from Termux.
 In **Plugins → + → Add custom MCP server**, choose the HTTPS connection and
 enter your Worker URL with `/mcp` appended. Select OAuth with dynamic client
 registration. If the form asks for a scope, use `mcp:read`. Verify the Worker
-hostname and choose either configured sign-in method to authorize the plugin. Test it by asking
-“Use Local Commander to run `python_version`.”
+hostname and choose **Sign in with GitHub** with an account in
+`GH_ACCOUNT_ID`. Test it by asking “Use Local Commander to run
+`python_version`.”
 
 Stopping the Python client stops local tool execution. The original stdio
 server is also available for local Codex and OpenAI Secure MCP Tunnel.
 
 ## Shell approval modes
 
-Shell access is always enabled. At startup, type the full `approve all <code>`
-phrase shown in the terminal, then sign in. This grants authorized OAuth clients
-on the relay permission to run Bash commands as your local user for the lifetime
-of that host-client session. Commands are not prompted individually; the
-terminal displays each command before it runs. Stop the client to revoke this
-session-wide approval.
+Shell access is always enabled once a host-client session starts:
 
-| Request permission | Behavior |
-| --- | --- |
-| Omitted | Run without another prompt |
-| `once` | Run without another prompt (session-wide approval is active) |
-| `session` | Run without another prompt (session-wide approval is active) |
+- **Interactive startup** (default): type the full `approve all <code>` phrase
+  shown on `/dev/tty` before signing in.
+- **Headless startup** (`--headless`): shell access is pre-authorized by the
+  one-time enrollment token minted by an administrator in `/admin`. No local
+  terminal or `/dev/tty` prompt is required.
+
+In both cases, authorized OAuth clients on the relay can run Bash commands as
+your local user for the lifetime of that host-client session. Commands are not
+prompted individually; the terminal displays each command before it runs. Stop
+the client to end its session.
 
 Bash starts in the client workspace and runs with the current user's permissions.
 Shell commands can contain up to 65,536 characters per request. Foreground commands have a 15-second execution timeout; returned output is limited to 8 KiB. The host OS may impose a lower argument-size limit for multibyte commands.
 
 ## Update an existing setup
 
-From the repository root, pull and redeploy the Worker:
+Push changes to `main` (or run the **Deploy Cloudflare Worker** workflow via
+`workflow_dispatch`). GitHub Actions deploys the Worker automatically. Then on
+each host machine:
 
 ```bash
-git pull --ff-only && (cd relay && npx wrangler deploy)
+curl -fsSL https://raw.githubusercontent.com/davlug3/local-commander/main/install.sh | bash
 ```
 
-Stop the old client, rerun the installer from [Connect the machine](#2-connect-the-machine),
-and restart with your preferred flags. Refresh the plugin from its ChatGPT
-details page after a tool schema change. If the terminal says it is asking you
-to approve a command **once**, the caller explicitly requested one-time approval.
-To use the host default, ask ChatGPT to omit the permission argument.
+Stop the old client, rerun the installer, and restart with your preferred flags.
+Refresh the plugin from its ChatGPT details page after a tool schema change.
 
 ## Background shell jobs
 
 Use background mode for installs, builds, renders, or any other long-running
 shell command. Ask ChatGPT to start the command in background mode and report
-the job ID. The usual approval policy applies. Check that ID with
-`get_shell_job_status` to see whether it is running, the exit code when it
-finishes, and the most recent 8 KiB of combined output.
+the job ID. Check that ID with `get_shell_job_status` to see whether it is
+running, the exit code when it finishes, and the most recent 8 KiB of combined
+output.
 
 Foreground commands still have a 15-second limit. Background jobs run while
 the host client stays open. They have no Local Commander execution timeout.
@@ -147,7 +216,7 @@ flushes it. The link works only while that client and job record are available.
 Run one client per device with a unique name on the same relay, for example:
 
 ```bash
-python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \\
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
   --device laptop https://YOUR-WORKER.workers.dev
 ```
 
@@ -155,11 +224,10 @@ If you omit `--device`, the client uses its computer hostname, lowercased and
 normalized to fit the device naming rules. The terminal prints the selected
 name after sign-in. Use `--device` to override it, especially if two devices
 would have the same name. Names are 1–32 lowercase letters, digits, or hyphens
-and start with a letter or digit. Sign
-in on each device. To route a tool call, specify its name in ChatGPT, for
-example “Run pwd on device laptop.” Use that same device for background-job
-status. Tool calls without a device still route to the legacy `default` queue. Start
-one client with `--device default` if you want to keep that behavior.
+and start with a letter or digit. Headless tokens are bound to the exact
+`--device` name they were minted for. Tool calls without a device route to the
+legacy `default` queue; start one client with `--device default` if you want
+to keep that behavior.
 
 ## Dashboards
 
@@ -168,62 +236,83 @@ workspace and background jobs, with links to live output. Open it on the same
 device.
 
 Open your Worker origin with `/dashboard` appended for the remote dashboard.
-Sign in with an existing Worker sign-in method to view device names and their
+Sign in with an allowlisted GitHub account to view device names and their
 last check-in. A host is marked offline after 90 seconds without a check-in.
-Update and restart each client to enable reporting. Job output stays on the
-local dashboard. The remote dashboard has no shell execution controls.
+The remote dashboard has no shell execution controls.
 
 ## Headless sign-in
 
 Headless mode does not open a sign-in URL, wait for a browser callback, or
-prompt for a pairing PIN. Instead, an administrator creates a short-lived,
-one-time enrollment token in the relay admin interface at `/admin`.
+prompt for a pairing PIN or `/dev/tty` phrase. Instead, an administrator creates
+a short-lived, one-time enrollment token in the admin console at `/admin`.
 
-1. Open `https://YOUR_RELAY_ORIGIN/admin` and sign in with the allowed GitHub
-   account. The account is configured by `GITHUB_ALLOWED_ACCOUNT` in
-   `wrangler.toml`.
-2. Enter the exact device name that the client will use, then generate a token.
-   The token is shown once, expires after five minutes, and can be redeemed once.
-3. Set the token as `HEADLESS_ENROLLMENT_TOKEN` in the client environment and
-   start `connect.py --headless --device DEVICE_NAME`.
+1. Open `https://YOUR_RELAY_ORIGIN/admin` and sign in with a GitHub account whose
+   numeric ID is in `GH_ACCOUNT_ID`. Removed allowlist entries immediately
+   lose access to `/admin/*` API endpoints, even for previously issued access
+   tokens.
+2. Enter the exact device name that the client will use (e.g. `colab`) and
+   click **Generate token**. The token is shown once, expires after five
+   minutes, and can be redeemed once.
+3. Set the token as `LOCAL_COMMANDER_KEY` in the client environment and start:
+
+   ```bash
+   read -rsp "Token: " LOCAL_COMMANDER_KEY && echo
+   LOCAL_COMMANDER_KEY="$LOCAL_COMMANDER_KEY" python3 "${XDG_DATA_HOME:-$HOME/.local/share}/local-commander/connect.py" \
+     --headless --device DEVICE_NAME https://YOUR_RELAY_ORIGIN
+   unset LOCAL_COMMANDER_KEY
+   ```
+
 4. Store the token in a secret manager or Colab Secrets. Do not put it in source
    control, shell history, notebook output, or logs.
 
-The Worker stores only a SHA-256 hash of each enrollment token. Redemption is
-atomic and binds the resulting host authorization to the selected device and a
-unique enrollment ID. The admin page lists enrolled devices and can revoke
-them; revocation blocks further host requests from that device, including
-existing OAuth sessions. Re-enrolling rotates the enrollment ID, so old
-sessions remain invalid.
+`LOCAL_COMMANDER_KEY` lives only in the client environment. It is **not** a
+Wrangler secret and is never configured in Cloudflare. The Worker compares
+its SHA-256 hash against token records in Durable Object storage. Redemption
+happens atomically in the Durable Object **before** the OAuth provider writes
+any grant to KV, so invalid or expired tokens cannot create OAuth grants.
 
-After first enrollment, the client stores only its OAuth refresh token and
-client ID under `$XDG_DATA_HOME/local-commander/auth/DEVICE.json` (or
-`~/.local/share/local-commander/auth/DEVICE.json`) with user-only file
-permissions. Normal restarts reuse that refresh token without another
-one-time enrollment token. To replace a revoked or compromised session, create
-a new token and restart with `--headless --reauth`. Colab runtimes are
-short-lived; create a fresh token and update the Colab Secret for each new
-runtime.
+### Token precedence and cached sessions
 
-The admin API accepts only an OAuth dashboard token with owner and admin
-properties. Protect `/admin` with Cloudflare Access as an additional layer if
-you want Access login in front of the admin page; do not protect the entire
-Worker because the headless client and MCP endpoints must remain reachable.
-Use a path-scoped Access application for `/admin` and `/admin/*`, not Worker-wide Access,
-which can interfere with WebSocket-based Worker routes. See
+- If `LOCAL_COMMANDER_KEY` is set and non-empty, `connect.py` always performs
+  fresh token enrollment, overriding any cached refresh token and saving the
+  new session's refresh token on success.
+- If `LOCAL_COMMANDER_KEY` is unset, the client reuses the saved refresh token.
+  Passing `--reauth` without `LOCAL_COMMANDER_KEY` deletes the saved session
+  and then requires a fresh `LOCAL_COMMANDER_KEY` to sign in again.
+- After enrollment, the client stores only `{ client_id, refresh_token }` at
+  `$XDG_DATA_HOME/local-commander/auth/DEVICE.json` (or
+  `~/.local/share/local-commander/auth/DEVICE.json`) with mode `0600` and parent
+  directory mode `0700`. Refresh tokens expire after 30 days (`refreshTokenTTL`).
+
+### Revocation and re-enrollment
+
+Each headless enrollment gets a unique `enrollmentId`. The admin page lists
+managed devices and can revoke them; revocation and re-enrollment are checked
+by the Worker on every host poll and result submission:
+
+- Revoking a device immediately blocks its existing OAuth sessions from host
+  requests, even though the OAuth token itself has not expired.
+- Re-enrolling a device (redeeming a new token for the same device name) rotates
+  its `enrollmentId` and invalidates the previous session. Old clients receive
+  `403` on their next poll; restart them with a fresh `LOCAL_COMMANDER_KEY` to
+  re-enroll.
+- If a token is redeemed but grant creation subsequently fails (for example, a
+  transient KV outage), that one-time token is consumed and a new one must be
+  minted in `/admin`.
+
+### Protecting `/admin` with Cloudflare Access (optional)
+
+The admin API requires an OAuth access token with `dashboard:read` scope,
+`owner: true`, `admin: true`, `role: "dashboard"`, matching audience, and a
+`userId` that is still in `GH_ACCOUNT_ID`. The `/admin` HTML page itself is a
+static shell that holds no data and keeps its OAuth access token only in memory.
+
+You can put Cloudflare Access in front of `/admin` as extra defense in depth,
+using a path-scoped Access application for `/admin` and `/admin/*` only. Never
+protect the entire Worker with Access: it would break `/mcp`, `/authorize`,
+`/token`, `/register`, `/headless/authorize`, and `/install` for non-browser
+clients. See
 [Cloudflare Access for Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/).
-
-`GITHUB_ALLOWED_ACCOUNT` remains a Worker variable and determines the GitHub
-account identity attached to newly enrolled host sessions. No `HEADLESS_PASSWORD`
-Worker secret or GitHub Actions secret is required for headless enrollment.
-If you configured the old shared password, remove it from Cloudflare and GitHub:
-
-```bash
-npx wrangler secret delete HEADLESS_PASSWORD
-gh secret delete HEADLESS_PASSWORD
-```
-
-Interactive browser sign-in continues to use GitHub OAuth.
 
 ## Authorized image previews
 

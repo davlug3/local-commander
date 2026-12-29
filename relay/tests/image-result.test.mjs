@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
 const source = readFileSync(new URL('../worker.mjs', import.meta.url), 'utf8');
-const body = source.slice(source.indexOf('function resultContent('), source.indexOf('function json(value'));
+const body = source.slice(source.indexOf('function resultContent('), source.indexOf('function escapeHtml('));
 const validate = runInNewContext(body+'\nresultContent', {imageSchema:{name:'read_image'}});
 const jpeg = {type:'image', mimeType:'image/jpeg', data:'/9j/2Q=='};
 test('native image result',()=> {

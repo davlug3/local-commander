@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {deviceFor, roleFor} from '../auth.mjs';
 
 const source = readFileSync(new URL('../worker.mjs', import.meta.url), 'utf8');
 const start = source.indexOf('export class Relay extends DurableObject {');
@@ -9,10 +10,9 @@ const end = source.indexOf('\nfunction remoteDashboard()', start);
 assert.ok(start >= 0 && end > start);
 const classSource = source.slice(start, end).replace('export class Relay', 'class Relay');
 const Relay = runInNewContext(`${classSource}\nRelay`, {
-  DurableObject: class { constructor(ctx) { this.ctx = ctx; } },
+  DurableObject: class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } },
   json: (value, status = 200) => Response.json(value, {status}),
   devicePattern: /^[a-z0-9][a-z0-9-]{0,31}$/,
-  equalSecret: async (left, right) => left === right,
   resultContent: () => null,
   shellSchema: {name:'run_shell_command'},
   setTimeout,
@@ -29,7 +29,9 @@ function fixture() {
     get: async key => values.get(key),
     put: async (key, value) => { values.set(key, value); },
     delete: async key => values.delete(key),
-    list: async ({prefix}) => new Map([...values].filter(([key]) => key.startsWith(prefix))),
+    list: async ({prefix, limit = 256, startAfter}) => new Map(
+      [...values].filter(([key]) => key.startsWith(prefix) && (!startAfter || key > startAfter)).slice(0, limit)
+    ),
   };
   const ctx = {storage, blockConcurrencyWhile: callback => callback()};
   return {relay: new Relay(ctx, {}), values};
@@ -41,35 +43,39 @@ async function call(relay, path, body) {
   }));
 }
 
-test('enrollment token is device-bound and can only be redeemed once', async () => {
+test('enrollment token is device-bound, records creator, and can only be redeemed once', async () => {
   const {relay, values} = fixture();
   const tokenHash = 'a'.repeat(64);
   const enrollmentId = '11111111-1111-4111-8111-111111111111';
-  await call(relay, '/enrollment/create', {tokenHash, device:'colab', expiresAt:Date.now()+60_000});
+  await call(relay, '/enrollment/create', {tokenHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()+60_000});
   const wrongDevice = await call(relay, '/enrollment/redeem', {tokenHash, device:'laptop', enrollmentId});
   assert.equal(wrongDevice.status, 403);
   const redeemed = await call(relay, '/enrollment/redeem', {tokenHash, device:'colab', enrollmentId});
   assert.equal(redeemed.status, 200);
-  assert.equal((await redeemed.json()).ok, true);
+  const body = await redeemed.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.createdBy, '112188845');
   const replay = await call(relay, '/enrollment/redeem', {tokenHash, device:'colab', enrollmentId});
   assert.equal(replay.status, 403);
   assert.equal((await values.get('managed-device:colab')).active, true);
 });
 
-test('expired enrollment token cannot be redeemed', async () => {
+test('expired enrollment token cannot be redeemed and create rejects missing creator', async () => {
   const {relay} = fixture();
   const tokenHash = 'b'.repeat(64);
   const enrollmentId = '22222222-2222-4222-8222-222222222222';
-  await call(relay, '/enrollment/create', {tokenHash, device:'colab', expiresAt:Date.now()-1});
+  await call(relay, '/enrollment/create', {tokenHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()-1});
   const response = await call(relay, '/enrollment/redeem', {tokenHash, device:'colab', enrollmentId});
   assert.equal(response.status, 403);
+  const missingCreator = await call(relay, '/enrollment/create', {tokenHash:'c'.repeat(64), device:'colab', expiresAt:Date.now()+60_000});
+  assert.equal(missingCreator.status, 400);
 });
 
 test('revocation blocks a managed device while unknown legacy devices remain unaffected', async () => {
   const {relay} = fixture();
   const tokenHash = 'c'.repeat(64);
   const enrollmentId = '33333333-3333-4333-8333-333333333333';
-  await call(relay, '/enrollment/create', {tokenHash, device:'laptop', expiresAt:Date.now()+60_000});
+  await call(relay, '/enrollment/create', {tokenHash, device:'laptop', createdBy:'112188845', expiresAt:Date.now()+60_000});
   await call(relay, '/enrollment/redeem', {tokenHash, device:'laptop', enrollmentId});
   let check = await call(relay, '/devices/check', {device:'laptop', enrollmentId});
   assert.deepEqual(await check.json(), {managed:true, active:true});
@@ -81,14 +87,12 @@ test('revocation blocks a managed device while unknown legacy devices remain una
 });
 
 test('headless authorization is restricted to a valid device callback and host scope', () => {
-  const roleSource = source.slice(source.indexOf('function roleFor('), source.indexOf('function githubEnabled('));
-  const helpers = runInNewContext(`${roleSource}\n({roleFor, deviceFor})`, {URL, hostScope:'host:connect', devicePattern:/^[a-z0-9][a-z0-9-]{0,31}$/});
   const valid = {scope:['host:connect'], redirectUri:'https://relay.example/headless/colab'};
-  assert.equal(helpers.roleFor(valid, 'https://relay.example'), 'host');
-  assert.equal(helpers.deviceFor(valid), 'colab');
-  assert.throws(() => helpers.roleFor({...valid, redirectUri:'https://attacker.example/headless/colab'}, 'https://relay.example'));
-  assert.throws(() => helpers.roleFor({...valid, scope:['mcp:read','host:connect']}, 'https://relay.example'));
-  assert.equal(helpers.deviceFor({...valid, redirectUri:'https://relay.example/headless/INVALID'}), null);
+  assert.equal(roleFor(valid, 'https://relay.example'), 'host');
+  assert.equal(deviceFor(valid), 'colab');
+  assert.throws(() => roleFor({...valid, redirectUri:'https://attacker.example/headless/colab'}, 'https://relay.example'));
+  assert.throws(() => roleFor({...valid, scope:['mcp:read','host:connect']}, 'https://relay.example'));
+  assert.equal(deviceFor({...valid, redirectUri:'https://relay.example/headless/INVALID'}), null);
 });
 
 test('re-enrollment rotates the device session identity', async () => {
@@ -96,9 +100,9 @@ test('re-enrollment rotates the device session identity', async () => {
   const firstId = '55555555-5555-4555-8555-555555555555';
   const secondId = '66666666-6666-4666-8666-666666666666';
   const firstHash = 'd'.repeat(64), secondHash = 'e'.repeat(64);
-  await call(relay, '/enrollment/create', {tokenHash:firstHash, device:'colab', expiresAt:Date.now()+60_000});
+  await call(relay, '/enrollment/create', {tokenHash:firstHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()+60_000});
   await call(relay, '/enrollment/redeem', {tokenHash:firstHash, device:'colab', enrollmentId:firstId});
-  await call(relay, '/enrollment/create', {tokenHash:secondHash, device:'colab', expiresAt:Date.now()+60_000});
+  await call(relay, '/enrollment/create', {tokenHash:secondHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()+60_000});
   await call(relay, '/enrollment/redeem', {tokenHash:secondHash, device:'colab', enrollmentId:secondId});
   const oldSession = await call(relay, '/devices/check', {device:'colab', enrollmentId:firstId});
   const newSession = await call(relay, '/devices/check', {device:'colab', enrollmentId:secondId});
@@ -110,8 +114,8 @@ test('creating a newer enrollment token invalidates an older pending token for t
   const {relay} = fixture();
   const oldHash = 'f'.repeat(64), newHash = '0'.repeat(64);
   const enrollmentId = '77777777-7777-4777-8777-777777777777';
-  await call(relay, '/enrollment/create', {tokenHash:oldHash, device:'colab', expiresAt:Date.now()+60_000});
-  await call(relay, '/enrollment/create', {tokenHash:newHash, device:'colab', expiresAt:Date.now()+60_000});
+  await call(relay, '/enrollment/create', {tokenHash:oldHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()+60_000});
+  await call(relay, '/enrollment/create', {tokenHash:newHash, device:'colab', createdBy:'112188845', expiresAt:Date.now()+60_000});
   const oldAttempt = await call(relay, '/enrollment/redeem', {tokenHash:oldHash, device:'colab', enrollmentId});
   const newAttempt = await call(relay, '/enrollment/redeem', {tokenHash:newHash, device:'colab', enrollmentId});
   assert.equal(oldAttempt.status, 403);

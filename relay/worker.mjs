@@ -1,7 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { OAuthProvider, authorizationErrorRedirect, getOAuthApi } from "@cloudflare/workers-oauth-provider";
-
-const devicePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
+import {
+  devicePattern, githubCallback, githubEnabled, handleAdminRequest,
+  handleHeadlessAuthorize, hostPrefix, hostScope, json, roleFor,
+} from "./auth.mjs";
 const deviceField = {
   type: "string", pattern: devicePattern.source,
   description: "Paired device name. Omit to use the default device.",
@@ -22,7 +24,7 @@ const schema = {
 
 const shellSchema = {
   name: "run_shell_command",
-  description: "Run a Bash command on the paired host. Shell access is enabled for the lifetime of the host-client session after the owner confirms session-wide access at startup. Commands run without per-command approval. Use background mode for installs, builds, or other long-running commands.",
+  description: "Run a Bash command on the paired host. Shell access is enabled for the lifetime of the host-client session after interactive startup confirmation or one-time headless token enrollment. Commands run without per-command approval. Use background mode for installs, builds, or other long-running commands.",
   inputSchema: {
     type: "object",
     properties: {
@@ -81,153 +83,10 @@ function resultContent(tool, text, failed, image) {
   return [{ type: "text", text }, ...(image ? [{ type: "image", data: image.data, mimeType: image.mimeType }] : [])];
 }
 
-function json(value, status = 200) {
-  return Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
-}
-
-async function matches(candidate, secret) {
-  if (typeof candidate !== "string" || !secret || secret.length < 32 || candidate.length > 256) return false;
-  const encode = (value) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  const [left, right] = await Promise.all([encode(candidate), encode(secret)]);
-  return crypto.subtle.timingSafeEqual(left, right);
-}
-
-async function sha256Hex(value) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
-const pkceValue = /^[A-Za-z0-9_-]{43}$/;
-const hostScope = "host:connect";
-const hostPrefix = "/mcp/host/";
-
-function roleFor(auth, origin) {
-  const redirect = new URL(auth.redirectUri);
-  if (auth.scope.includes("dashboard:read")) {
-    if (auth.scope.length !== 1) throw new Error("Use only the dashboard scope.");
-    return "dashboard";
-  }
-  if (!auth.scope.includes(hostScope)) return "mcp";
-  const device = deviceFor(auth);
-  const loopback = redirect.protocol === "http:" && redirect.hostname === "127.0.0.1" &&
-    Boolean(redirect.port) && redirect.pathname.startsWith("/callback");
-  const headless = redirect.origin === origin && redirect.pathname.startsWith("/headless/");
-  if (auth.scope.length !== 1 || (!loopback && !headless) ||
-      !device || redirect.search || redirect.hash || redirect.username || redirect.password) {
-    throw new Error("Host authorization requires the local client callback.");
-  }
-  return "host";
-}
-
-function deviceFor(auth) {
-  const path = new URL(auth.redirectUri).pathname;
-  if (path === "/callback") return "default";
-  const device = path.startsWith("/callback/") ? path.slice(10) :
-    path.startsWith("/headless/") ? path.slice(10) : "";
-  return devicePattern.test(device) ? device : null;
-}
-
-function githubEnabled(env) {
-  return Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET);
-}
-
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]
   ));
-}
-
-async function approve(provider, auth, headers, env) {
-  const origin = env.RELAY_ORIGIN;
-  const role = roleFor(auth, origin);
-  const { redirectTo } = await provider.completeAuthorization({
-    request: auth,
-    userId: String(env.GITHUB_ALLOWED_ACCOUNT ?? "davlug3").trim().toLowerCase(),
-    metadata: {},
-    scope: auth.scope,
-    props: {
-      owner: true,
-      admin: role === "dashboard",
-      role,
-      ...(role === "host" ? { device: deviceFor(auth) } : {}),
-    },
-  });
-  headers.set("Location", redirectTo);
-  return new Response(null, { status: 303, headers });
-}
-
-async function githubCallback(provider, request, env, setStage) {
-  setStage("github-callback-state");
-  const { request: auth, data, headers } = await provider.finishUpstream(request);
-  const code = new URL(request.url).searchParams.get("code");
-  if (!code) {
-    headers.set("Location", authorizationErrorRedirect(auth, "access_denied"));
-    return new Response(null, { status: 303, headers });
-  }
-  setStage("github-token-exchange/request-failed");
-  const body = new URLSearchParams({
-    client_id: env.GITHUB_CLIENT_ID,
-    client_secret: env.GITHUB_CLIENT_SECRET,
-    redirect_uri: env.RELAY_ORIGIN + "/github/callback",
-    code,
-    code_verifier: data.verifier,
-  }).toString();
-  let token;
-  try {
-    token = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent": "LocalCommander",
-      },
-      body,
-      redirect: "manual",
-      signal: AbortSignal.timeout(12_000),
-    });
-  } catch (error) {
-    const kinds = {
-      TimeoutError: "timeout",
-      AbortError: "aborted",
-      TypeError: "fetch-type-error",
-      NetworkError: "network-error",
-    };
-    setStage("github-token-exchange/" + (Object.hasOwn(kinds, error?.name) ? kinds[error.name] : "transport-error"));
-    throw error;
-  }
-  setStage("github-token-exchange/http-" + token.status);
-  const { access_token, error } = await token.json().catch(() => ({}));
-  if (!token.ok || !access_token) {
-    const known = [
-      "incorrect_client_credentials", "redirect_uri_mismatch", "bad_verification_code",
-      "bad_code_verifier", "unverified_user_email",
-    ];
-    if (known.includes(error)) setStage("github-token-exchange/" + error);
-    throw new Error("GitHub token exchange failed.");
-  }
-  setStage("github-user-lookup/request-failed");
-  const user = await fetch("https://api.github.com/user", {
-    method: "GET",
-    headers: {
-      Authorization: "Bearer " + access_token,
-      "User-Agent": "LocalCommander",
-      Accept: "application/vnd.github+json",
-    },
-    redirect: "manual",
-    signal: AbortSignal.timeout(12_000),
-  });
-  setStage("github-user-lookup/http-" + user.status);
-  if (!user.ok) throw new Error("GitHub user lookup failed.");
-  const profile = await user.json();
-  if (!Number.isSafeInteger(profile.id)) throw new Error("GitHub user ID missing.");
-  const allowedAccount = String(env.GITHUB_ALLOWED_ACCOUNT ?? "").trim().toLowerCase();
-  if (!allowedAccount || typeof profile.login !== "string" ||
-      profile.login.toLowerCase() !== allowedAccount) {
-    setStage("github-owner-mismatch");
-    throw new Error("GitHub account is not allowed.");
-  }
-  setStage("localcommander-grant");
-  return approve(provider, auth, headers, env);
 }
 
 const UI_STYLES = `:root {
@@ -300,6 +159,7 @@ function signInPage({ title, description, body, headers = new Headers(), status 
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Cache-Control", "no-store");
   headers.set("Referrer-Policy", "same-origin");
+  headers.set("X-Content-Type-Options", "nosniff");
   headers.append("Content-Security-Policy",
     "default-src 'none'; style-src 'nonce-" + nonce + "'; base-uri 'none'; frame-ancestors 'none'");
   return new Response(`<!doctype html>
@@ -331,56 +191,13 @@ async function authorize(request, env) {
   let stage = "authorization-request";
   try {
     if (url.pathname === "/github/callback" && request.method === "GET" && githubEnabled(env)) {
-      return await githubCallback(provider, request, env, (step) => { stage = step; });
+      return await githubCallback(provider, request, env, (step) => { stage = step; }, { authorizationErrorRedirect });
     }
     if (url.pathname === "/headless/authorize" && request.method === "POST") {
-      const raw = await request.text();
-      if (raw.length > 8192) return json({ error: "invalid_request" }, 413);
-      let input;
-      try { input = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
-      const token = input?.enrollment_token;
-      if (!input || typeof input !== "object" || Array.isArray(input) ||
-          typeof token !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(token) ||
-          !String(env.GITHUB_ALLOWED_ACCOUNT ?? "").trim()) {
-        return json({ error: "unauthorized" }, 401);
-      }
-      const params = new URLSearchParams({
-        client_id: String(input.client_id ?? ""),
-        redirect_uri: String(input.redirect_uri ?? ""),
-        resource: String(input.resource ?? ""),
-        response_type: String(input.response_type ?? ""),
-        scope: String(input.scope ?? ""),
-        state: String(input.state ?? ""),
-        code_challenge: String(input.code_challenge ?? ""),
-        code_challenge_method: String(input.code_challenge_method ?? ""),
-      });
-      const authRequest = new Request(env.RELAY_ORIGIN + "/authorize?" + params);
-      const auth = await provider.parseAuthRequest(authRequest);
-      const device = deviceFor(auth);
-      if (roleFor(auth, env.RELAY_ORIGIN) !== "host" ||
-          !new URL(auth.redirectUri).pathname.startsWith("/headless/") ||
-          auth.codeChallengeMethod !== "S256" || !pkceValue.test(auth.codeChallenge ?? "") ||
-          !pkceValue.test(auth.state ?? "") || !device) {
-        return json({ error: "invalid_request" }, 400);
-      }
-      const enrollmentId = crypto.randomUUID();
-      const { redirectTo } = await provider.completeAuthorization({
-        request: auth,
-        userId: String(env.GITHUB_ALLOWED_ACCOUNT).trim().toLowerCase(),
-        metadata: {},
-        scope: auth.scope,
-        props: { owner: true, admin: false, role: "host", device, enrollmentId },
-      });
-      const completed = new URL(redirectTo);
-      if (completed.origin !== env.RELAY_ORIGIN || completed.pathname !== new URL(auth.redirectUri).pathname ||
-          completed.searchParams.get("state") !== auth.state || !completed.searchParams.get("code")) {
-        return json({ error: "authorization_failed" }, 400);
-      }
-      const redeemed = await relay(env, "/enrollment/redeem", {
-        tokenHash: await sha256Hex(token), device, enrollmentId,
-      }, "admin:enrollments");
-      if (!redeemed.ok) return json({ error: "invalid_or_expired_enrollment" }, 403);
-      return json({ code: completed.searchParams.get("code"), state: auth.state });
+      return await handleHeadlessAuthorize(
+        provider, await request.text(), env,
+        (path, data) => relay(env, path, data, "admin:enrollments"),
+      );
     }
     if (url.pathname !== "/authorize") return new Response(null, { status: 404 });
     if (request.method === "GET") {
@@ -388,14 +205,9 @@ async function authorize(request, env) {
       const role = roleFor(auth, url.origin);
       const { handle, headers } = await provider.beginConsent(auth);
       const hidden = `<input type="hidden" name="handle" value="${escapeHtml(handle)}">`;
-      const github = githubEnabled(env) ? `<form method="post" action="/authorize">${hidden}
-<button class="primary" type="submit" name="method" value="github">Sign in with GitHub</button></form>` : "";
-      const passphrase = env.OWNER_PASSPHRASE ? `<form method="post" action="/authorize">${hidden}
-<label for="passphrase">Owner passphrase</label>
-<input id="passphrase" required type="password" name="passphrase" autocomplete="current-password">
-<button type="submit" name="method" value="passphrase">Sign in with passphrase</button></form>` : "";
-      const separator = github && passphrase ? '<div class="separator">or</div>' : "";
-      const methods = github || passphrase ? github + separator + passphrase : "<p>Ask the relay owner to configure a sign-in method.</p>";
+      const methods = githubEnabled(env) ? `<form method="post" action="/authorize">${hidden}
+<button class="primary" type="submit" name="method" value="github">Sign in with GitHub</button></form>` :
+        "<p>Ask the relay owner to configure GitHub sign-in.</p>";
       return signInPage({
         title: role === "host" ? "Pair your computer" : "Connect Local Commander",
         description: role === "host" ? "Sign in to pair this computer with your relay." :
@@ -426,7 +238,7 @@ async function authorize(request, env) {
       const { state, headers } = await provider.beginUpstream(approved.request, { data: { verifier }, headers: approved.headers });
       const login = new URL("https://github.com/login/oauth/authorize");
       login.search = new URLSearchParams({
-        client_id: env.GITHUB_CLIENT_ID,
+        client_id: env.GH_CLIENT_ID,
         redirect_uri: env.RELAY_ORIGIN + "/github/callback",
         state,
         code_challenge: challenge,
@@ -435,11 +247,9 @@ async function authorize(request, env) {
       headers.set("Location", login);
       return new Response(null, { status: 303, headers });
     }
-    if (method !== "passphrase" || !(await matches(form.get("passphrase"), env.OWNER_PASSPHRASE))) {
-      return signInPage({ title: "Sign-in failed", description: "The owner passphrase was incorrect. Restart the connection to try again.", body: "", status: 403 });
-    }
-    const approved = await provider.approveConsent(request, String(form.get("handle")));
-    return await approve(provider, approved.request, approved.headers, env);
+    return signInPage({
+      title: "Sign-in failed", description: "Use GitHub sign-in to continue. Restart the connection to try again.", body: "", status: 403,
+    });
   } catch (error) {
     const consentErrors = {
       "Missing transaction handle": "missing-handle",
@@ -566,6 +376,7 @@ const oauthOptions = {
   clientRegistrationEndpoint: "/register",
   scopesSupported: ["mcp:read", hostScope, "dashboard:read"],
   accessTokenTTL: 3600,
+  refreshTokenTTL: 30 * 24 * 3600,
   clientIdMetadataDocumentEnabled: false,
 };
 
@@ -598,14 +409,25 @@ export class Relay extends DurableObject {
     if (pathname === "/enrollment/create") {
       const { tokenHash, device, createdBy, expiresAt } = await request.json();
       if (!/^[a-f0-9]{64}$/.test(tokenHash ?? "") || !devicePattern.test(device ?? "") ||
+          typeof createdBy !== "string" || !/^\d+$/.test(createdBy) ||
           !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return json({ error: "invalid_request" }, 400);
       const now = Date.now();
-      const previous = await this.ctx.storage.list({ prefix: "enrollment:", limit: 256 });
-      for (const [key, grant] of previous) {
-        if (grant.usedAt || now >= grant.expiresAt || grant.device === device) await this.ctx.storage.delete(key);
+      let startAfter;
+      while (true) {
+        const previous = await this.ctx.storage.list({
+          prefix: "enrollment:", limit: 256, ...(startAfter ? { startAfter } : {}),
+        });
+        if (!previous.size) break;
+        let lastKey = startAfter;
+        for (const [key, grant] of previous) {
+          lastKey = key;
+          if (grant.usedAt || now >= grant.expiresAt || grant.device === device) await this.ctx.storage.delete(key);
+        }
+        if (previous.size < 256 || lastKey === startAfter) break;
+        startAfter = lastKey;
       }
       await this.ctx.storage.put("enrollment:" + tokenHash, {
-        device, createdBy: String(createdBy ?? "admin"), createdAt: now, expiresAt, usedAt: null,
+        device, createdBy, createdAt: now, expiresAt, usedAt: null,
       });
       return json({ ok: true });
     }
@@ -626,7 +448,7 @@ export class Relay extends DurableObject {
         await storage.put("managed-device:" + device, {
           active: true, enrollmentId, enrolledAt: usedAt, enrolledBy: grant.createdBy, lastUsedAt: usedAt,
         });
-        return json({ ok: true, device });
+        return json({ ok: true, device, createdBy: grant.createdBy });
       });
     }
     if (pathname === "/devices/check") {
@@ -775,6 +597,7 @@ finish();
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'nonce-" +
       nonce + "'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff",
   }});
 }
 
@@ -792,14 +615,15 @@ function adminDashboard() {
 .device button{min-height:36px;padding:5px 12px}
 </style>
 <body><main><div class="brand"><span class="mark" aria-hidden="true">&gt;_</span>Local Commander / Admin</div>
-<h1>Device enrollment</h1><p id="state" role="status">Sign in with the relay owner account to manage headless devices.</p>
+<h1>Device enrollment</h1><p id="state" role="status">Sign in with an allowlisted GitHub account to manage headless devices.</p>
 <button id="sign-in" class="primary">Sign in</button>
 <section id="controls" hidden>
-<div class="panel"><h2>Enroll a device</h2><p>Create a one-time token for a specific device. It expires in five minutes and can only be used once.</p>
+<div class="panel"><h2>Enroll a device</h2><p>Create a one-time token for a specific device. It expires in five minutes and can only be used once. Generating a new token for a device replaces any unredeemed token for that device, and redeeming one invalidates that device's previous sessions.</p>
 <form id="enroll"><label for="device">Device name</label><div class="actions"><input id="device" name="device" required pattern="[a-z0-9][a-z0-9-]{0,31}" maxlength="32" value="colab"><button class="primary" type="submit">Generate token</button></div></form>
 <div id="token-panel" hidden><p>Copy this token now. It will not be shown again.</p><textarea id="token" class="token" rows="3" readonly></textarea><div class="actions"><button id="copy" type="button">Copy token</button><span id="expiry"></span></div></div>
 </div>
 <div class="panel"><h2>Managed devices</h2><p>Revoking a device blocks its existing host session.</p><ul id="devices"></ul></div>
+<div class="actions"><button id="sign-out" type="button">Sign out</button></div>
 </section></main>
 <script nonce="${nonce}">
 const stateLine=document.querySelector("#state"), signIn=document.querySelector("#sign-in"), controls=document.querySelector("#controls");
@@ -810,14 +634,16 @@ async function post(path,body,headers={}){const response=await fetch(path,{metho
 async function api(path,method="GET",body){const response=await fetch(path,{method,headers:{Authorization:"Bearer "+accessToken,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!response.ok)throw new Error("Admin request failed");return response.json();}
 signIn.onclick=async()=>{signIn.disabled=true;try{const registration=await post("/register",JSON.stringify({client_name:"Local Commander admin",redirect_uris:[callback],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"]}),{"Content-Type":"application/json"});const verifier=random(),state=random();const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier));const challenge=btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");sessionStorage.setItem("lc-admin-oauth",JSON.stringify({client_id:registration.client_id,verifier,state}));location.assign("/authorize?"+new URLSearchParams({client_id:registration.client_id,redirect_uri:callback,resource,response_type:"code",scope:"dashboard:read",state,code_challenge:challenge,code_challenge_method:"S256"}));}catch{stateLine.textContent="Could not start sign-in. Try again.";signIn.disabled=false;}};
 async function loadDevices(){const data=await api("/admin/devices");const list=document.querySelector("#devices");list.replaceChildren();for(const device of data.devices){const item=document.createElement("li"),row=document.createElement("div"),label=document.createElement("span");row.className="device";label.textContent=device.name+" · "+(device.active?"Active":"Revoked")+(device.enrolledAt?" · Enrolled "+new Date(device.enrolledAt).toLocaleString():"");row.append(label);if(device.active){const revoke=document.createElement("button");revoke.type="button";revoke.textContent="Revoke";revoke.onclick=async()=>{revoke.disabled=true;try{await api("/admin/devices/revoke","POST",{device:device.name});await loadDevices();}catch{stateLine.textContent="Could not revoke device.";revoke.disabled=false;}};row.append(revoke);}item.append(row);list.append(item);}if(!data.devices.length){const item=document.createElement("li");item.textContent="No managed devices yet.";list.append(item);}}
-document.querySelector("#enroll").onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const data=await api("/admin/enrollments","POST",{device:document.querySelector("#device").value});document.querySelector("#token").value=data.token;document.querySelector("#token-panel").hidden=false;document.querySelector("#expiry").textContent="Expires "+new Date(data.expiresAt).toLocaleTimeString();stateLine.textContent="Enrollment token created. Copy it into HEADLESS_ENROLLMENT_TOKEN on the target device.";await loadDevices();}catch{stateLine.textContent="Could not create enrollment token. Check the device name and sign-in.";}finally{button.disabled=false;}};
-document.querySelector("#copy").onclick=async()=>{const field=document.querySelector("#token");try{await navigator.clipboard.writeText(field.value);stateLine.textContent="Token copied. Store it as HEADLESS_ENROLLMENT_TOKEN.";}catch{field.focus();field.select();stateLine.textContent="Token selected. Copy it and store it as HEADLESS_ENROLLMENT_TOKEN.";}};
+document.querySelector("#enroll").onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const data=await api("/admin/enrollments","POST",{device:document.querySelector("#device").value});document.querySelector("#token").value=data.token;document.querySelector("#token-panel").hidden=false;document.querySelector("#expiry").textContent="Expires "+new Date(data.expiresAt).toLocaleTimeString();stateLine.textContent="Enrollment token created. Set it as LOCAL_COMMANDER_KEY on the target device.";await loadDevices();}catch{stateLine.textContent="Could not create enrollment token. Check the device name and sign-in.";}finally{button.disabled=false;}};
+document.querySelector("#copy").onclick=async()=>{const field=document.querySelector("#token");try{await navigator.clipboard.writeText(field.value);stateLine.textContent="Token copied. Set it as LOCAL_COMMANDER_KEY on the target device.";}catch{field.focus();field.select();stateLine.textContent="Token selected. Copy it and set it as LOCAL_COMMANDER_KEY on the target device.";}};
+document.querySelector("#sign-out").onclick=()=>{accessToken="";controls.hidden=true;document.querySelector("#token").value="";document.querySelector("#token-panel").hidden=true;document.querySelector("#devices").replaceChildren();signIn.hidden=false;signIn.disabled=false;stateLine.textContent="Signed out locally. Sign in again to manage devices.";};
 async function finish(){const params=new URLSearchParams(location.search);if(!params.has("code")&&!params.has("error"))return;history.replaceState(null,"",location.pathname);const pending=JSON.parse(sessionStorage.getItem("lc-admin-oauth")||"null");sessionStorage.removeItem("lc-admin-oauth");try{if(!pending||params.get("state")!==pending.state||params.get("iss")!==location.origin||!params.has("code"))throw new Error();const token=await post("/token",new URLSearchParams({grant_type:"authorization_code",client_id:pending.client_id,code_verifier:pending.verifier,code:params.get("code"),redirect_uri:callback,resource}));accessToken=token.access_token;signIn.hidden=true;controls.hidden=false;stateLine.textContent="Authenticated as relay administrator.";await loadDevices();}catch{stateLine.textContent="Sign-in did not complete or this account is not an administrator.";}}
 finish();
 </script></html>`, { headers: {
     "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'nonce-" + nonce +
-      "'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff",
   }});
 }
 
@@ -909,56 +735,14 @@ export default {
       return authorize(request, env);
     }
     if (url.pathname.startsWith("/admin/")) {
-      const authHeader = request.headers.get("Authorization") ?? "";
-      const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-      if (!bearer) return json({ error: "unauthorized" }, 401);
-      const tokenInfo = await getOAuthApi({
-        ...oauthOptions,
-        resourceMetadata: { resource: env.RELAY_ORIGIN + "/mcp", authorization_servers: [env.RELAY_ORIGIN] },
-        requiredScopes: ["mcp:read"],
-      }, env).unwrapToken(bearer).catch(() => null);
-      const adminProps = tokenInfo?.grant?.props;
-      const audience = tokenInfo?.audience;
-      const validAudience = audience === env.RELAY_ORIGIN + "/mcp" ||
-        (Array.isArray(audience) && audience.includes(env.RELAY_ORIGIN + "/mcp"));
-      if (!tokenInfo || !validAudience || !tokenInfo.scope?.includes("dashboard:read") ||
-          adminProps?.owner !== true || adminProps?.admin !== true || adminProps?.role !== "dashboard") {
-        return json({ error: "forbidden" }, 403);
-      }
-      if (request.method === "POST" && url.pathname === "/admin/enrollments") {
-        const raw = await request.text();
-        if (raw.length > 2048) return json({ error: "invalid_request" }, 400);
-        let body;
-        try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
-        const device = String(body?.device ?? "");
-        if (!devicePattern.test(device)) return json({ error: "invalid_device" }, 400);
-        const bytes = crypto.getRandomValues(new Uint8Array(32));
-        const enrollmentToken = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-        const expiresAt = Date.now() + 5 * 60_000;
-        const created = await relay(env, "/enrollment/create", {
-          tokenHash: await sha256Hex(enrollmentToken), device,
-          createdBy: String(tokenInfo.userId ?? env.GITHUB_ALLOWED_ACCOUNT ?? "admin"), expiresAt,
-        }, "admin:enrollments");
-        if (!created.ok) return json({ error: "could_not_create_enrollment" }, 503);
-        return json({ token: enrollmentToken, device, expiresAt });
-      }
-      if (request.method === "GET" && url.pathname === "/admin/devices") {
-        const result = await relay(env, "/devices/list-managed", {}, "admin:enrollments");
-        return new Response(await result.text(), { status: result.status,
-          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
-      }
-      if (request.method === "POST" && url.pathname === "/admin/devices/revoke") {
-        const raw = await request.text();
-        if (raw.length > 2048) return json({ error: "invalid_request" }, 400);
-        let body;
-        try { body = JSON.parse(raw); } catch { return json({ error: "invalid_request" }, 400); }
-        const device = String(body?.device ?? "");
-        if (!devicePattern.test(device)) return json({ error: "invalid_device" }, 400);
-        const result = await relay(env, "/devices/revoke", { device }, "admin:enrollments");
-        return new Response(await result.text(), { status: result.status,
-          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
-      }
-      return json({ error: "not_found" }, 404);
+      return handleAdminRequest(request, env, {
+        verifyToken: (bearer) => getOAuthApi({
+          ...oauthOptions,
+          resourceMetadata: { resource: env.RELAY_ORIGIN + "/mcp", authorization_servers: [env.RELAY_ORIGIN] },
+          requiredScopes: ["mcp:read"],
+        }, env).unwrapToken(bearer).catch(() => null),
+        relay: (path, data) => relay(env, path, data, "admin:enrollments"),
+      });
     }
     return oauth.fetch(request, env, ctx);
   },
